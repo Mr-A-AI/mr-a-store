@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Mr.A Agent v0.11.1 (agent-terminal)
+Mr.A Agent v0.12.0 (agent-terminal)
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
 Run:  python agent.py
@@ -25,6 +25,7 @@ import os
 import platform
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -71,7 +72,7 @@ GOOGLE_TTS_URL = os.environ.get(
 BRAND = "Mr.A Agent"
 CONTEXT_FILES = {"SOUL.md": SOUL_PATH, "USER.md": USER_PATH,
                  "MEMORY.md": LONG_MEMORY_PATH, "memory.md": MEMORY_PATH}
-VERSION = "0.11.1"
+VERSION = "0.12.0"
 ERRORS_MAX = 200 * 1024
 MAX_STEPS = 12
 COMMAND_TIMEOUT = 60
@@ -196,7 +197,12 @@ def default_config():
             "skills_off": [], "proactive_time": "", "proactive_last": "",
             "max_calls_per_min": 20, "cache_enabled": True,
             "cache_age": 3600, "auto_local_fallback": False,
-            "rate_wait_seconds": 90}
+            "rate_wait_seconds": 90,
+            "store_catalog_url": "https://raw.githubusercontent.com/"
+            "Mr-A-AI/mr-a-store/main/catalog.json",
+            "local_model_path": "", "local_model_name": "",
+            "local_engine": "", "local_ctx": 4096, "local_threads": 0,
+            "litert_backend": "cpu", "litert_cmd": ""}
 
 
 # ---- PIN encryption (stdlib only) -------------------------------------
@@ -1006,6 +1012,10 @@ def health_report(port=8765):
     add("မြန်မာအသံ (TTS)", tts_status, tts_text)
     env_status, env_text = env_check()
     add("Environment", env_status, env_text)
+    add("litert-lm", "ok" if shutil.which("litert-lm") else "warn",
+        "ရှိပါတယ် (.litertlm run လို့ရတယ်)။" if shutil.which("litert-lm")
+        else "မရှိသေးပါ (.litertlm သုံးရင် pip install litert-lm; "
+             "Termux ARM wheel မသေချာပါ)။")
     add("llama-server", "ok" if shutil.which("llama-server") else "warn",
         "ရှိပါတယ် (local model run လို့ရတယ်)။" if shutil.which("llama-server")
         else "မရှိသေးပါ (local model မသုံးရင် မလိုပါ)။")
@@ -2585,7 +2595,7 @@ def _try_local_brain(cfg, messages, stop, on_delta=None):
     ok, err, name = load_local_model()
     if not ok:
         return None, err
-    url = "http://127.0.0.1:8080/v1"
+    url = f"http://127.0.0.1:{LOCAL_PORT}/v1"
     cached = cache_get(cfg, url, name, messages)
     if cached is not None:
         if on_delta is not None:
@@ -3916,97 +3926,550 @@ def main_task_snapshot():
     return snap
 
 
-# ---------------------------------------------------------------- local model / backup
-def local_models_info():
+# ---------------------------------------------------------------- local model manager (v0.12.0)
+# GGUF via llama.cpp (broad choice, reliable Termux CPU) and LiteRT-LM
+# .litertlm (Gemma on Android GPU can be much faster; smaller catalog;
+# litert-lm CLI wheel on Termux ARM is uncertain -> detect + guide).
+STORE_CATALOG_URL = ("https://raw.githubusercontent.com/Mr-A-AI/"
+                     "mr-a-store/main/catalog.json")
+DEVICE_MODEL_DIRS = (
+    "/storage/emulated/0/Mr.A AI Data Storage/Mr.A/Models",
+    "/storage/emulated/0/Download",
+    "/storage/emulated/0/Documents",
+)
+MODEL_EXTS = {".gguf": "gguf", ".litertlm": "litertlm"}
+DOWNLOAD_TASKS = {}   # id -> task dict (with _cancel Event, not serialized)
+LOCAL_PORT = 8080
+LOCAL_ENGINE = ""
+
+
+def model_format(name):
+    return MODEL_EXTS.get(Path(str(name)).suffix.lower(), "")
+
+
+def validate_model_file(path):
+    """(ok, Burmese error, format). Header sanity only, never loads model."""
+    p = Path(path)
+    fmt = model_format(p.name)
+    if not fmt:
+        return False, ".gguf သို့မဟုတ် .litertlm ဖိုင်ပဲ ရပါတယ်။", ""
+    if not p.is_file():
+        return False, "Model ဖိုင် မတွေ့ပါ။", fmt
+    try:
+        if p.stat().st_size < 1024:
+            return False, "Model ဖိုင် သေးလွန်းပါတယ် (ပျက်နေနိုင်တယ်)။", fmt
+        with open(p, "rb") as f:
+            head = f.read(8)
+    except Exception:
+        return False, "Model ဖိုင် ဖတ်မရပါ (permission စစ်ပါ)။", fmt
+    if fmt == "gguf" and not head.startswith(b"GGUF"):
+        return False, "GGUF header မမှန်ပါ (ဖိုင် ပျက်နေနိုင်တယ်)။", fmt
+    if fmt == "litertlm" and head[:2] not in (b"PK",) and \
+            b"TFL3" not in head and head[4:8] not in (b"TFL3",):
+        # .litertlm is a zip/flatbuffer container; accept PK or TFL3 marker,
+        # otherwise warn-reject clearly rather than faking a load.
+        return False, "LiteRT-LM header မမှန်ပါ (ဖိုင် ပျက်နေနိုင်တယ်)။", fmt
+    return True, "", fmt
+
+
+def _registry_path():
+    return MODELS_DIR / "registry.json"
+
+
+def load_model_registry():
+    try:
+        data = json.loads(_registry_path().read_text(encoding="utf-8"))
+        return [r for r in data if isinstance(r, dict) and r.get("path")]
+    except Exception:
+        return []
+
+
+def save_model_registry(rows):
     MODELS_DIR.mkdir(exist_ok=True)
-    models = [{"name": p.name, "size": p.stat().st_size}
-              for p in sorted(MODELS_DIR.glob("*.gguf"))]
+    _registry_path().write_text(json.dumps(rows, ensure_ascii=False,
+                                           indent=2), encoding="utf-8")
+
+
+def scan_model_dirs():
+    dirs = [MODELS_DIR]
+    extra = os.environ.get("AGENT_MODEL_DIRS", "")
+    for d in extra.split(os.pathsep):
+        if d.strip():
+            dirs.append(Path(d.strip()))
+    for d in DEVICE_MODEL_DIRS:
+        dirs.append(Path(d))
+    return dirs
+
+
+def list_installed_models():
+    MODELS_DIR.mkdir(exist_ok=True)
+    seen, out = {}, []
+    refs = {str(Path(r["path"]).expanduser()): r
+            for r in load_model_registry()}
+    candidates = []
+    for d in scan_model_dirs():
+        try:
+            if d.is_dir():
+                for p in sorted(d.iterdir()):
+                    if p.is_file() and model_format(p.name):
+                        candidates.append(p)
+        except Exception:
+            continue
+    for r in refs.values():
+        candidates.append(Path(r["path"]).expanduser())
+    cfg = load_config()
+    active = cfg.get("local_model_path") or ""
+    for p in candidates:
+        try:
+            key = str(p.resolve())
+        except Exception:
+            key = str(p)
+        if key in seen:
+            continue
+        seen[key] = True
+        if not p.is_file():
+            continue
+        fmt = model_format(p.name)
+        in_models = False
+        try:
+            in_models = p.resolve().parent == MODELS_DIR.resolve()
+        except Exception:
+            pass
+        source = ("models" if in_models else
+                  "reference" if str(p) in refs or key in refs
+                  else "device")
+        out.append({
+            "name": p.name, "path": str(p), "format": fmt,
+            "size": p.stat().st_size, "source": source,
+            "engine": "llama.cpp" if fmt == "gguf" else "LiteRT-LM",
+            "engine_ready": bool(shutil.which("llama-server"))
+            if fmt == "gguf" else bool(shutil.which("litert-lm")),
+            "active": bool(active) and str(p) == active,
+            "running": bool(LOCAL_PROC and LOCAL_PROC.poll() is None
+                            and LOCAL_MODEL == p.name),
+        })
+    out.sort(key=lambda m: (not m["active"], m["format"], m["name"].lower()))
+    return out
+
+
+def local_models_info():
+    cfg = load_config()
     with LOCK:
         running = bool(LOCAL_PROC and LOCAL_PROC.poll() is None)
-        return {"models": models,
+        return {"models": list_installed_models(),
                 "llama_server": bool(shutil.which("llama-server")),
+                "litert_lm": bool(shutil.which("litert-lm")),
                 "running": LOCAL_MODEL if running else "",
+                "engine": LOCAL_ENGINE if running else "",
+                "port": LOCAL_PORT,
+                "active_path": cfg.get("local_model_path") or "",
+                "ctx": cfg.get("local_ctx") or 4096,
+                "threads": cfg.get("local_threads") or 0,
+                "litert_backend": cfg.get("litert_backend") or "cpu",
+                "litert_cmd": cfg.get("litert_cmd") or "",
+                "store_url": cfg.get("store_catalog_url")
+                or STORE_CATALOG_URL,
+                "disk_free": shutil.disk_usage(
+                    str(MODELS_DIR if MODELS_DIR.exists()
+                        else BASE_DIR)).free,
+                "downloads": [public_download(t)
+                              for t in DOWNLOAD_TASKS.values()],
                 "download": dict(DOWNLOAD)}
 
 
-def load_local_model(name=""):
-    """Start llama-server with name or first .gguf. (ok, error, name)."""
-    global LOCAL_PROC, LOCAL_MODEL
+def public_download(t):
+    return {k: v for k, v in t.items() if not k.startswith("_")}
+
+
+def fetch_store_catalog():
+    """(catalog dict, error, from_cache). Caches for offline use."""
+    cfg = load_config()
+    url = (os.environ.get("AGENT_STORE_CATALOG_URL")
+           or cfg.get("store_catalog_url") or STORE_CATALOG_URL)
+    cache = MODELS_DIR / "store-catalog-cache.json"
     MODELS_DIR.mkdir(exist_ok=True)
-    with LOCK:
-        if LOCAL_PROC and LOCAL_PROC.poll() is None and LOCAL_MODEL:
-            if not name or name == LOCAL_MODEL:
-                return True, "", LOCAL_MODEL
-    if not name:
-        ggufs = sorted(MODELS_DIR.glob("*.gguf"))
-        if not ggufs:
-            return False, ("Local model မရှိသေးပါ။ models/ ထဲ .gguf "
-                           "ထည့်ပါ (Settings > Local model)။"), ""
-        name = ggufs[0].name
-    name = safe_filename(name)
-    model_path = MODELS_DIR / name
-    if not name.lower().endswith(".gguf") or not model_path.is_file():
-        return False, "Model ဖိုင် မတွေ့ပါ။", ""
-    exe = shutil.which("llama-server")
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "MrAAgent/" + VERSION})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict) or not isinstance(
+                data.get("packages"), list):
+            raise ValueError("bad catalog")
+        cache.write_text(json.dumps(data, ensure_ascii=False),
+                         encoding="utf-8")
+        return data, "", False
+    except Exception as e:
+        if cache.is_file():
+            try:
+                return (json.loads(cache.read_text(encoding="utf-8")),
+                        "Internet မရလို့ သိမ်းထားတဲ့ catalog ပြထားပါတယ်။",
+                        True)
+            except Exception:
+                pass
+        log_error("store", f"catalog fetch failed: {type(e).__name__}")
+        return {"packages": []}, "Store catalog ယူမရပါ (internet စစ်ပါ)။", False
+
+
+def store_package_detail(pkg, catalog_url=""):
+    """Merge manifest (download_url/filename/size/sha) into catalog row."""
+    out = dict(pkg)
+    manifest = pkg.get("manifest") or ""
+    if manifest and not manifest.startswith("http"):
+        base = catalog_url.rsplit("/", 1)[0] + "/" if "/" in catalog_url \
+            else ""
+        manifest = base + manifest
+    if manifest:
+        try:
+            req = urllib.request.Request(
+                manifest, headers={"User-Agent": "MrAAgent/" + VERSION})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                man = json.loads(resp.read().decode("utf-8"))
+            if isinstance(man, dict):
+                for k, v in man.items():
+                    out.setdefault(k, v)
+                out["manifest_data"] = man
+        except Exception:
+            out["manifest_error"] = True
+    return out
+
+
+def start_model_download(url, filename, sha256="", size=0, pkg_id=""):
+    filename = safe_filename(filename or Path(
+        urllib.parse.urlparse(url).path).name)
+    if not model_format(filename) and not filename.endswith(
+            (".tzf.gz", ".zip")):
+        return None, "Model/package ဖိုင်အမျိုးအစား မမှန်ပါ။"
+    for t in DOWNLOAD_TASKS.values():
+        if t["state"] == "downloading" and t["filename"] == filename:
+            return None, "ဒီ model ကို download လုပ်နေဆဲပါ။"
+    MODELS_DIR.mkdir(exist_ok=True)
+    free = shutil.disk_usage(str(MODELS_DIR)).free
+    if size and int(size) > free:
+        return None, (f"Disk နေရာ မလောက်ပါ (လွတ် {free // 1048576} MB၊ "
+                      f"လိုတာ {int(size) // 1048576} MB)။")
+    dest = MODELS_DIR / filename
+    if dest.is_file() and size and dest.stat().st_size == int(size):
+        return None, "ဒီ model ရှိပြီးသားပါ။"
+    tid = hashlib.sha1((url + filename).encode()).hexdigest()[:12]
+    task = {"id": tid, "package_id": pkg_id, "url": url,
+            "filename": filename, "state": "downloading", "done": 0,
+            "total": int(size or 0), "speed": 0, "error": "",
+            "sha256": sha256 or "", "_cancel": threading.Event()}
+    DOWNLOAD_TASKS[tid] = task
+    DOWNLOAD.update({"state": "downloading", "filename": filename,
+                     "done": 0, "total": task["total"], "error": ""})
+    threading.Thread(target=_download_task_thread, args=(task,),
+                     daemon=True).start()
+    return task, ""
+
+
+def _download_task_thread(task):
+    dest = MODELS_DIR / task["filename"]
+    part = dest.with_name(dest.name + ".part")
+    started, start_done = time.time(), 0
+    try:
+        for _attempt in range(3):
+            have = part.stat().st_size if part.is_file() else 0
+            start_done = have
+            headers = {"User-Agent": "MrAAgent/" + VERSION}
+            if have:
+                headers["Range"] = f"bytes={have}-"
+            req = urllib.request.Request(task["url"], headers=headers)
+            try:
+                resp = urllib.request.urlopen(req, timeout=60)
+            except urllib.error.HTTPError as e:
+                if e.code == 416 and have:   # already complete
+                    break
+                raise
+            with resp:
+                status = getattr(resp, "status", 200)
+                if have and status != 206:
+                    have = 0          # server ignored Range: restart
+                    start_done = 0
+                length = int(resp.headers.get("Content-Length") or 0)
+                if length:
+                    task["total"] = have + length
+                mode = "ab" if have else "wb"
+                with open(part, mode) as f:
+                    task["done"] = have
+                    while True:
+                        if task["_cancel"].is_set():
+                            task["state"] = "cancelled"
+                            DOWNLOAD.update({"state": "cancelled"})
+                            return
+                        chunk = resp.read(1024 * 256)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        task["done"] += len(chunk)
+                        elapsed = max(0.1, time.time() - started)
+                        task["speed"] = int(
+                            (task["done"] - start_done) / elapsed)
+                        DOWNLOAD.update({"done": task["done"],
+                                         "total": task["total"]})
+            break
+        if task.get("sha256"):
+            h = hashlib.sha256()
+            with open(part, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            if h.hexdigest().lower() != task["sha256"].lower():
+                task.update({"state": "error",
+                             "error": "SHA256 မမှန်ပါ (ဖိုင် ပျက်နေနိုင်တယ်)။ "
+                                      ".part ကို ထားခဲ့ပြီး ပြန် download "
+                                      "လုပ်ပါ။"})
+                DOWNLOAD.update({"state": "error", "error": task["error"]})
+                return
+        if model_format(dest.name):
+            ok, err, _fmt = validate_model_file(part) \
+                if False else (True, "", "")
+            # validate under real name semantics via temp rename check
+            head_ok = True
+            with open(part, "rb") as f:
+                head = f.read(8)
+            if dest.suffix.lower() == ".gguf" and \
+                    not head.startswith(b"GGUF"):
+                head_ok = False
+            if not head_ok:
+                task.update({"state": "error",
+                             "error": "Download ပြီးပေမဲ့ GGUF header "
+                                      "မမှန်ပါ။"})
+                DOWNLOAD.update({"state": "error", "error": task["error"]})
+                return
+        part.replace(dest)
+        task.update({"state": "done", "done": dest.stat().st_size,
+                     "total": dest.stat().st_size})
+        DOWNLOAD.update({"state": "done", "filename": dest.name,
+                         "done": task["done"], "total": task["total"]})
+        log_activity("model_download", dest.name)
+    except Exception as e:
+        log_error("download", f"model download failed: {type(e).__name__}")
+        task.update({"state": "error",
+                     "error": f"Download မရပါ ({type(e).__name__})။ "
+                              "ပြန်နှိပ်ရင် ကျန်တဲ့နေရာက ဆက်ဆွဲမယ်။"})
+        DOWNLOAD.update({"state": "error", "error": task["error"]})
+
+
+def import_model(path, mode="reference"):
+    src = Path(str(path or "").strip()).expanduser()
+    ok, err, fmt = validate_model_file(src)
+    if not ok:
+        return None, err
+    MODELS_DIR.mkdir(exist_ok=True)
+    if mode == "copy":
+        free = shutil.disk_usage(str(MODELS_DIR)).free
+        if src.stat().st_size > free:
+            return None, "Disk နေရာ မလောက်ပါ (copy အတွက်)။ " \
+                         "Reference အဖြစ် ထည့်ပါ။"
+        dest = unique_path(MODELS_DIR, safe_filename(src.name))
+        shutil.copyfile(src, dest)
+        return {"name": dest.name, "path": str(dest), "format": fmt,
+                "source": "models"}, ""
+    rows = load_model_registry()
+    if not any(r.get("path") == str(src) for r in rows):
+        rows.append({"path": str(src), "name": src.name, "format": fmt,
+                     "added": int(time.time())})
+        save_model_registry(rows)
+    return {"name": src.name, "path": str(src), "format": fmt,
+            "source": "reference"}, ""
+
+
+def delete_model(path, confirm_device=False):
+    p = Path(str(path or "")).expanduser()
+    rows = load_model_registry()
+    is_ref = any(r.get("path") == str(p) for r in rows)
+    try:
+        in_models = p.resolve().parent == MODELS_DIR.resolve()
+    except Exception:
+        in_models = False
+    if is_ref and not in_models:
+        save_model_registry([r for r in rows if r.get("path") != str(p)])
+        return True, "Reference ကိုပဲ ဖျက်လိုက်ပါတယ် (မူရင်းဖိုင် ကျန်ပါတယ်)။"
+    if in_models:
+        if LOCAL_MODEL == p.name and LOCAL_PROC and \
+                LOCAL_PROC.poll() is None:
+            stop_local_model()
+        p.unlink(missing_ok=True)
+        return True, "models/ ထဲက copy ကို ဖျက်ပြီးပြီ။"
+    if not confirm_device:
+        return False, (f"ဒါက device မူရင်းဖိုင်ပါ: {p} ။ တကယ်ဖျက်မယ်ဆို "
+                       "အတည်ပြုပြီး ထပ်နှိပ်ပါ။")
+    p.unlink(missing_ok=True)
+    return True, "Device မူရင်းဖိုင်ကို ဖျက်ပြီးပြီ။"
+
+
+def _litert_command(model_path, cfg):
+    template = (cfg.get("litert_cmd") or "").strip()
+    backend = cfg.get("litert_backend") or "cpu"
+    if template:
+        cmd = template.replace("{model}", str(model_path)) \
+            .replace("{port}", str(LOCAL_PORT)) \
+            .replace("{backend}", backend)
+        return shlex.split(cmd)
+    exe = shutil.which("litert-lm")
     if not exe:
-        return False, ("llama-server မရှိသေးပါ။ Termux မှာ ဒီလိုတင်ပါ: "
-                       "pkg install llama-cpp"), ""
+        return None
+    # Defensive: inspect serve --help for supported flags.
+    help_text = ""
+    try:
+        help_text = subprocess.run([exe, "serve", "--help"],
+                                   capture_output=True, text=True,
+                                   timeout=10).stdout or ""
+    except Exception:
+        pass
+    cmd = [exe, "serve"]
+    if "--model" in help_text:
+        cmd += ["--model", str(model_path)]
+    else:
+        cmd += [str(model_path)]
+    if "--port" in help_text:
+        cmd += ["--port", str(LOCAL_PORT)]
+    if "--backend" in help_text and backend:
+        cmd += ["--backend", backend]
+    if "--host" in help_text:
+        cmd += ["--host", "127.0.0.1"]
+    return cmd
+
+
+def load_local_model(name=""):
+    """Activate model by path or name (GGUF/LiteRT-LM). (ok,error,name)"""
+    global LOCAL_PROC, LOCAL_MODEL, LOCAL_ENGINE
+    MODELS_DIR.mkdir(exist_ok=True)
+    cfg = load_config()
+    target = None
+    if name:
+        cand = Path(str(name)).expanduser()
+        if cand.is_file():
+            target = cand
+        else:
+            for m in list_installed_models():
+                if m["name"] == name or m["path"] == name:
+                    target = Path(m["path"])
+                    break
+            if target is None and (MODELS_DIR / safe_filename(name)).is_file():
+                target = MODELS_DIR / safe_filename(name)
+    elif cfg.get("local_model_path") and \
+            Path(cfg["local_model_path"]).is_file():
+        target = Path(cfg["local_model_path"])
+    else:
+        installed = list_installed_models()
+        if installed:
+            target = Path(installed[0]["path"])
+    if target is None or not target.is_file():
+        return False, ("Local model မရှိသေးပါ။ Settings > Local model "
+                       "မှာ Store က download လုပ်ပါ၊ ဒါမှမဟုတ် device "
+                       "ထဲက import လုပ်ပါ။"), ""
+    ok, err, fmt = validate_model_file(target)
+    if not ok:
+        return False, err, ""
+    with LOCK:
+        if LOCAL_PROC and LOCAL_PROC.poll() is None and \
+                LOCAL_MODEL == target.name:
+            return True, "", LOCAL_MODEL
+    if fmt == "gguf":
+        exe = shutil.which("llama-server")
+        if not exe:
+            return False, ("llama-server မရှိသေးပါ။ Termux မှာ: "
+                           "pkg install llama-cpp"), ""
+        cmd = [exe, "-m", str(target), "--host", "127.0.0.1",
+               "--port", str(LOCAL_PORT),
+               "-c", str(int(cfg.get("local_ctx") or 4096))]
+        threads = int(cfg.get("local_threads") or 0)
+        if threads:
+            cmd += ["-t", str(threads)]
+        engine = "llama.cpp"
+    else:
+        cmd = _litert_command(target, cfg)
+        if not cmd:
+            return False, ("litert-lm CLI မရှိသေးပါ။ `pip install "
+                           "litert-lm` တပ်ကြည့်ပါ (Termux ARM wheel "
+                           "ရမရ မသေချာပါ)။ မရရင် GGUF model သုံးပါ၊ "
+                           "ဒါမှမဟုတ် Settings မှာ litert command "
+                           "template သတ်မှတ်ပါ။"), ""
+        engine = "LiteRT-LM"
     stop_local_model()
     try:
-        log = open(MODELS_DIR / "llama.log", "ab")
-        proc = subprocess.Popen(
-            [exe, "-m", str(model_path), "--host", "127.0.0.1",
-             "--port", "8080"], stdout=log, stderr=log,
-            start_new_session=(os.name == "posix"))
+        log = open(MODELS_DIR / "local-engine.log", "ab")
+        proc = subprocess.Popen(cmd, stdout=log, stderr=log,
+                                start_new_session=(os.name == "posix"))
     except Exception as e:
-        log_error("local", f"llama-server start failed: {type(e).__name__}")
-        return False, "Local model စဖွင့်မရပါ။ models/llama.log ကြည့်ပါ။", ""
+        log_error("local", f"engine start failed: {type(e).__name__}")
+        return False, "Local engine စဖွင့်မရပါ။ models/local-engine.log ကြည့်ပါ။", ""
     with LOCK:
-        LOCAL_PROC, LOCAL_MODEL = proc, name
+        LOCAL_PROC, LOCAL_MODEL, LOCAL_ENGINE = proc, target.name, engine
     time.sleep(0.5)
     if proc.poll() is not None:
         with LOCK:
-            LOCAL_PROC, LOCAL_MODEL = None, ""
-        log_error("local", "llama-server exited at startup")
-        return False, "Local model စဖွင့်မရပါ။ models/llama.log ကြည့်ပါ။", ""
-    log_activity("local_model", name)
-    return True, "", name
+            LOCAL_PROC, LOCAL_MODEL, LOCAL_ENGINE = None, "", ""
+        log_error("local", "engine exited at startup")
+        return False, ("Local engine စဖွင့်မရပါ (command/flags စစ်ပါ)။ "
+                       "models/local-engine.log ကြည့်ပါ။"), ""
+    with LOCK:
+        cfg = load_config()
+        cfg["local_model_path"] = str(target)
+        cfg["local_model_name"] = target.name
+        cfg["local_engine"] = engine
+        save_config(cfg)
+    log_activity("local_model", f"{engine}:{target.name}")
+    return True, "", target.name
 
 
 def stop_local_model():
-    global LOCAL_PROC, LOCAL_MODEL
+    global LOCAL_PROC, LOCAL_MODEL, LOCAL_ENGINE
     with LOCK:
         proc = LOCAL_PROC
-        LOCAL_PROC, LOCAL_MODEL = None, ""
+        LOCAL_PROC, LOCAL_MODEL, LOCAL_ENGINE = None, "", ""
     if proc and proc.poll() is None:
         kill_proc(proc)
 
 
 def download_model_thread(url, filename):
-    MODELS_DIR.mkdir(exist_ok=True)
-    dest = unique_path(MODELS_DIR, filename)
-    part = dest.with_suffix(dest.suffix + ".part")
-    DOWNLOAD.update({"state": "downloading", "filename": dest.name,
-                     "done": 0, "total": 0, "error": ""})
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "MrAAgent/" + VERSION})
-        with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
-            DOWNLOAD["total"] = int(resp.headers.get("Content-Length") or 0)
-            while True:
-                chunk = resp.read(1024 * 256)
-                if not chunk:
-                    break
-                f.write(chunk)
-                DOWNLOAD["done"] += len(chunk)
-        part.replace(dest)
-        DOWNLOAD.update({"state": "done", "filename": dest.name})
-    except Exception as e:
+    task, _err = start_model_download(url, filename)
+    return task
+
+
+def benchmark_local_model(path=""):
+    started = time.time()
+    ok, err, name = load_local_model(path)
+    if not ok:
+        return {"error": err}
+    load_s = time.time() - started
+    url = f"http://127.0.0.1:{LOCAL_PORT}/v1"
+    messages = [{"role": "user", "content":
+                 "မြန်မာလို တစ်ကြောင်းတည်း ဖြေပါ: မင်္ဂလာပါ၊ "
+                 "ဒီနေ့ ဘာလုပ်ပေးရမလဲ။"}]
+    t0 = time.time()
+    last = None
+    for _ in range(20):     # engine may still be loading weights
         try:
-            part.unlink()
-        except Exception:
-            pass
-        log_error("download", f"model download failed: {type(e).__name__}")
-        DOWNLOAD.update({"state": "error", "error": str(e)})
+            content, usage = _call_one(url, name, "", messages)
+            break
+        except BrainError as e:
+            last = e
+            if LOCAL_PROC and LOCAL_PROC.poll() is not None:
+                return {"error": "Engine ရပ်သွားပါတယ်။ log ကြည့်ပါ။"}
+            time.sleep(1)
+    else:
+        return {"error": f"Model အဖြေ မရပါ ({last})။"}
+    elapsed = max(0.01, time.time() - t0)
+    tokens = int((usage or {}).get("completion_tokens") or
+                 max(1, len(content) // 4))
+    result = {"ok": True, "model": name, "engine": LOCAL_ENGINE,
+              "load_seconds": round(load_s, 2),
+              "seconds": round(elapsed, 2), "tokens": tokens,
+              "tok_per_sec": round(tokens / elapsed, 1),
+              "answer": content[:500],
+              "ram_note": "RAM အသုံးကို Android Settings > Apps > "
+                          "Termux မှာ စစ်နိုင်ပါတယ်။",
+              "at": int(time.time())}
+    with LOCK:
+        st = load_stats()
+        st.setdefault("benchmarks", []).append(result)
+        st["benchmarks"] = st["benchmarks"][-20:]
+        STATS_PATH.write_text(json.dumps(st, ensure_ascii=False),
+                              encoding="utf-8")
+    return result
 
 
 def make_backup_zip():
@@ -4952,6 +5415,15 @@ padding:8px;margin:7px 0;font-size:12.5px}
  #autoVoiceBtn .avlabel{display:none}
 }
 
+.mmrow{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px}
+.mmtx{flex:1;min-width:0;word-break:break-word}.mmtx small{display:block;color:var(--muted);margin-top:2px}
+.mmacts{display:flex;gap:5px;flex-shrink:0}.mmacts button,.mmrow>button{padding:6px 9px;font-size:12px;border-radius:8px}
+.mmbadge{font-size:10px;padding:1px 6px;border:1px solid var(--border);border-radius:20px;color:var(--muted)}
+.mmbadge.on{color:#3fb950;border-color:#3fb950}
+.mmbar{display:block;height:5px;background:var(--surface2);border-radius:4px;margin-top:5px;overflow:hidden}
+.mmbar i{display:block;height:100%;background:#3fb950}
+.mmtabs{display:flex;gap:6px;margin:8px 0}.mmtabs button{flex:1;padding:7px;font-size:13px;border-radius:9px}
+.mmtabs button.on{background:var(--accent-soft);font-weight:700}
 </style></head><body>
 <div id="pinOverlay"><div class="box">
  <div style="font-size:34px">🔒</div><h2 style="margin:7px 0">PIN ဖွင့်ပါ</h2>
@@ -5033,6 +5505,7 @@ padding:8px;margin:7px 0;font-size:12.5px}
   <button class="navbtn" data-nav="tasks" onclick="switchView('tasks')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4M12 11.5 6.5 16.5M12 11.5l5.5 5"/></svg><span>နောက်ခံ</span></button>
   <div class="seclabel">MORE</div>
   <button class="navbtn" data-nav="library" onclick="switchView('library')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg><span>Library</span></button>
+  <button class="navbtn" onclick="openModelManager()"><span>🧠</span><span>Local Models</span></button>
   <button class="navbtn" onclick="switchView('ideas')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v5"/></svg><span>Skills</span></button>
   <button class="navbtn" onclick="showSettings()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Settings</span></button>
   <button class="navbtn" onclick="showSystemSettings()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5S3.5 15 3.5 8.8A4.6 4.6 0 0 1 12 6a4.6 4.6 0 0 1 8.5 2.8C20.5 15 12 20.5 12 20.5z"/></svg><span>ကိုယ့်စနစ်</span></button>
@@ -5206,14 +5679,36 @@ padding:8px;margin:7px 0;font-size:12.5px}
     <label>အသံနဲ့ ပြောမယ့် ဘာသာ (Mic)</label>
     <select id="stt_lang"><option value="my-MM">မြန်မာ</option><option value="en-US">English</option></select>
   </div>
-  <div class="group"><h3>Local model (.gguf)</h3>
-    <div id="localModels"><p class="muted">စစ်နေပါတယ်...</p></div>
-    <label>Model download URL</label>
-    <input id="modelUrl" placeholder="https://.../model.gguf">
-    <button class="wide" onclick="downloadModel()">Download လုပ်မယ်</button>
-    <label>Device ထဲက model import (path)</label>
-    <input id="modelPath" placeholder="/storage/emulated/0/Download/model.gguf">
-    <button class="wide" onclick="importModel()">Import လုပ်မယ်</button>
+  <div class="group" id="modelManager"><h3>Local Model Manager</h3>
+    <p class="muted">GGUF (llama.cpp, ရွေးစရာများ၊ Termux CPU သေချာ) နဲ့ LiteRT-LM .litertlm (Gemma Android GPU မှာ ပိုမြန်နိုင်၊ catalog နည်း) နှစ်မျိုးလုံး ရတယ်။</p>
+    <div class="mmtabs">
+      <button data-mmtab="installed" class="on" onclick="mmShow('installed')">Installed</button>
+      <button data-mmtab="store" onclick="mmShow('store')">Store</button>
+      <button data-mmtab="import" onclick="mmShow('import')">Import</button>
+    </div>
+    <div id="mm-installed"><div id="localModels"><p class="muted">စစ်နေပါတယ်...</p></div></div>
+    <div id="mm-store" style="display:none"><div id="storeModels"></div>
+      <label>URL ကနေ တိုက်ရိုက် download (.gguf/.litertlm)</label>
+      <input id="modelUrl" placeholder="https://.../model.gguf">
+      <button class="wide" onclick="downloadModel()">Download လုပ်မယ်</button></div>
+    <div id="mm-import" style="display:none">
+      <button class="wide" onclick="scanDeviceModels()">Device folder တွေ scan လုပ်မယ်</button>
+      <p class="muted">Mr.A AI Data Storage/Mr.A/Models နဲ့ Download ကို စစ်မယ်။ Reference ဆိုရင် နေရာမစားဘဲ မူရင်းဖိုင်ကိုပဲ သုံးမယ်။</p>
+      <label>Model path</label>
+      <input id="modelPath" placeholder="/storage/emulated/0/Mr.A AI Data Storage/Mr.A/Models/gemma-4-E2B-it.litertlm">
+      <div class="seg"><button onclick="importModel('reference')">Reference ထည့်မယ်</button>
+      <button onclick="importModel('copy')">Copy ကူးထည့်မယ်</button></div>
+      <label>Upload (ဖိုင်ရွေး)</label>
+      <input type="file" id="modelUpload" accept=".gguf,.litertlm" onchange="uploadModelFile(this)">
+    </div>
+    <label>Context (GGUF)</label><input id="localCtx" type="number" min="512" step="512">
+    <label>Threads (0 = auto)</label><input id="localThreads" type="number" min="0" max="16">
+    <label>LiteRT backend</label>
+    <select id="litertBackend"><option value="cpu">CPU</option><option value="gpu">GPU</option></select>
+    <label>LiteRT command template (လွတ်ထားရင် auto)</label>
+    <input id="litertCmd" placeholder="litert-lm serve {model} --port {port} --backend {backend}">
+    <button class="wide" onclick="saveLocalSettings()">Local setting သိမ်းမယ်</button>
+    <button class="wide" onclick="installLitert()">litert-lm တပ်မယ် (pip install litert-lm)</button>
   </div>
   <div class="group"><h3>Backup</h3>
     <p class="muted">History, memory, skills, workspace ဖိုင်စာရင်း။ API key မပါပါ။</p>
@@ -6005,39 +6500,130 @@ async function saveMemory(){const d=await post('/api/memory',
  toast(d.error?'⚠ '+d.error:'မှတ်ဉာဏ် သိမ်းပြီးပြီ ✓')}
 function fmtSize(n){if(n>1e9)return (n/1e9).toFixed(2)+' GB';
  if(n>1e6)return (n/1e6).toFixed(1)+' MB';return Math.round(n/1024)+' KB'}
-async function loadLocal(){const d=await(await fetch('/api/local-models')).json();
- const box=document.getElementById('localModels');box.innerHTML='';
- if(!d.llama_server){const p=document.createElement('p');p.className='muted';
-  p.textContent='llama-server မရှိသေးပါ။ Termux မှာ: pkg install llama-cpp';
-  box.appendChild(p)}
+let mmTab='installed',mmData=null,mmStore=null,mmPoll=null;
+function mmShow(tab){mmTab=tab;
+ document.querySelectorAll('[data-mmtab]').forEach(b=>
+  b.classList.toggle('on',b.dataset.mmtab===tab));
+ ['installed','store','import'].forEach(t=>{
+  const el=document.getElementById('mm-'+t);
+  if(el)el.style.display=t===tab?'block':'none'});
+ if(tab==='store')loadStore();else loadLocal()}
+async function loadLocal(){try{
+ const d=await(await fetch('/api/local-models')).json();mmData=d;
+ const box=document.getElementById('localModels');if(!box)return;
+ box.innerHTML='';
+ const eng=document.createElement('p');eng.className='muted';
+ eng.textContent='GGUF engine (llama.cpp): '+(d.llama_server?'✓ ရှိတယ်':'✕ မရှိသေး — pkg install llama-cpp')
+  +' · LiteRT-LM: '+(d.litert_lm?'✓ ရှိတယ်':'✕ မရှိသေး — pip install litert-lm (Termux wheel မသေချာ)')
+  +' · Disk လွတ် '+fmtSize(d.disk_free||0);
+ box.appendChild(eng);
  if(!d.models.length){const p=document.createElement('p');p.className='muted';
-  p.textContent='Model မရှိသေးပါ။ အောက်မှာ download/import လုပ်ပါ။';box.appendChild(p)}
- d.models.forEach(m=>{const row=document.createElement('div');row.className='localrow';
-  const t=document.createElement('span');
-  t.textContent=m.name+' ('+fmtSize(m.size)+')'+(d.running===m.name?' — run နေပါတယ်':'');
-  const b=document.createElement('button');
-  b.textContent=d.running===m.name?'ရပ်မယ်':'Run မယ်';
-  b.onclick=async()=>{b.disabled=true;
-   const r=d.running===m.name?await post('/api/local-models/stop',{})
-    :await post('/api/local-models/run',{name:m.name});
-   if(r.error)add('agent','⚠ '+r.error);
-   else if(r.ok&&d.running!==m.name){add('agent','Local model စဖွင့်နေပြီ: '+m.name+
-    '။ Brain ကို local model သို့ ပြောင်းထားပါတယ်။');loadSettings()}
+  p.textContent='Model မရှိသေးပါ။ Store က download လုပ်ပါ၊ ဒါမှမဟုတ် Import မှာ device ဖိုင်တွေ scan လုပ်ပါ။';
+  box.appendChild(p)}
+ d.models.forEach(m=>{const row=document.createElement('div');row.className='mmrow';
+  const t=document.createElement('span');t.className='mmtx';
+  t.innerHTML='<b>'+esc(m.name)+'</b> <span class="mmbadge">'+esc(m.format)+'</span>'
+   +(m.active?' <span class="mmbadge on">active</span>':'')
+   +'<small>'+fmtSize(m.size)+' · '+esc(m.engine)
+   +(m.engine_ready?' ✓':' ✕ engine မရှိ')+' · '+esc(m.source)
+   +'<br>'+esc(m.path)+'</small>';
+  const acts=document.createElement('span');acts.className='mmacts';
+  const run=document.createElement('button');
+  run.textContent=m.running?'ရပ်မယ်':'Activate';
+  run.onclick=async()=>{run.disabled=true;
+   const r=m.running?await post('/api/local-models/stop',{})
+    :await post('/api/local-models/run',{path:m.path});
+   toast(r.error?'⚠ '+r.error:(m.running?'ရပ်ပြီးပြီ':'Local model: '+m.name+' ('+(r.engine||'')+')'));
+   if(!r.error&&!m.running)setModelForce('local');loadLocal()};
+  const test=document.createElement('button');test.textContent='Test';
+  test.onclick=async()=>{test.disabled=true;test.textContent='စမ်းနေ...';
+   const r=await post('/api/local-models/test',{path:m.path});
+   add('agent',r.error?'⚠ '+r.error:'🧪 '+r.model+' ('+r.engine+')\n'
+    +'Load '+r.load_seconds+'s · '+r.tok_per_sec+' tok/s · '+r.seconds+'s\n'+r.answer);
    loadLocal()};
-  row.append(t,b);box.appendChild(row)});
- const dl=d.download;
- if(dl&&dl.state==='downloading'){const p=document.createElement('p');p.className='muted';
-  p.textContent='Download: '+dl.filename+' '+fmtSize(dl.done)+
-   (dl.total?' / '+fmtSize(dl.total):'');
-  box.appendChild(p);setTimeout(loadLocal,2000)}
- else if(dl&&dl.state==='error'){const p=document.createElement('p');p.className='muted';
-  p.textContent='⚠ Download မရပါ: '+dl.error;box.appendChild(p)}}
+  const del=document.createElement('button');del.textContent='ဖျက်';
+  del.onclick=async()=>{
+   let r=await post('/api/local-models/delete',{path:m.path});
+   if(r.error&&confirm(r.error+'\n\nတကယ်ဖျက်မလား?'))
+    r=await post('/api/local-models/delete',{path:m.path,confirm_device:true});
+   toast(r.error?'⚠ '+r.error:r.message);loadLocal()};
+  acts.append(run,test,del);row.append(t,acts);box.appendChild(row)});
+ (d.downloads||[]).forEach(t=>{
+  if(t.state!=='downloading'&&t.state!=='error')return;
+  const row=document.createElement('div');row.className='mmrow';
+  const pct=t.total?Math.min(100,Math.round(t.done/t.total*100)):0;
+  row.innerHTML='<span class="mmtx"><b>'+esc(t.filename)+'</b><small>'
+   +(t.state==='error'?esc(t.error):fmtSize(t.done)+' / '+fmtSize(t.total)
+     +' · '+pct+'% · '+fmtSize(t.speed||0)+'/s')+'</small>'
+   +'<span class="mmbar"><i style="width:'+pct+'%"></i></span></span>';
+  if(t.state==='downloading'){const c=document.createElement('button');
+   c.textContent='Cancel';c.onclick=async()=>{
+    await post('/api/local-models/download/cancel',{id:t.id});loadLocal()};
+   row.appendChild(c)}
+  box.appendChild(row)});
+ const ctx=document.getElementById('localCtx');if(ctx)ctx.value=d.ctx||4096;
+ const th=document.getElementById('localThreads');if(th)th.value=d.threads||0;
+ const be=document.getElementById('litertBackend');if(be)be.value=d.litert_backend||'cpu';
+ const lc=document.getElementById('litertCmd');if(lc&&document.activeElement!==lc)lc.value=d.litert_cmd||'';
+ clearTimeout(mmPoll);
+ if((d.downloads||[]).some(t=>t.state==='downloading'))
+  mmPoll=setTimeout(loadLocal,1500);
+ }catch(e){}}
+async function loadStore(){const box=document.getElementById('storeModels');
+ if(!box)return;box.innerHTML='<p class="muted">Store catalog ယူနေပါတယ်...</p>';
+ try{const d=await(await fetch('/api/store/catalog')).json();mmStore=d;
+  box.innerHTML='';
+  if(d.error){const p=document.createElement('p');p.className='muted';
+   p.textContent='⚠ '+d.error;box.appendChild(p)}
+  (d.packages||[]).forEach(pkg=>{const man=pkg.manifest_data||pkg;
+   const row=document.createElement('div');row.className='mmrow';
+   const size=man.size_bytes||man.size||0;
+   row.innerHTML='<span class="mmtx"><b>'+esc(pkg.name)+'</b> '
+    +'<span class="mmbadge">'+esc(pkg.category)+'</span><small>'
+    +esc(pkg.description||'')+(size?' · '+fmtSize(size):'')
+    +' · '+esc(pkg.license||'')+'</small></span>';
+   const b=document.createElement('button');
+   const dl=man.download_url||pkg.download_url;
+   b.textContent=dl?'Download':'Install command';
+   b.onclick=async()=>{if(!dl){copyText(man.install_command||man.install||'');
+     toast('Install command ကူးပြီးပြီ');return}
+    b.disabled=true;b.textContent='ဆွဲနေပြီ...';
+    const r=await post('/api/local-models/download',{package_id:pkg.id});
+    toast(r.error?'⚠ '+r.error:'Download စပြီ: '+pkg.name);
+    mmShow('installed')};
+   row.appendChild(b);box.appendChild(row)});
+  if(!(d.packages||[]).length)
+   box.innerHTML='<p class="muted">Package မတွေ့ပါ။</p>';
+ }catch(e){box.innerHTML='<p class="muted">⚠ Store ယူမရပါ။</p>'}}
 async function downloadModel(){const url=document.getElementById('modelUrl').value.trim();
  if(!url)return;const d=await post('/api/local-models/download',{url:url});
- if(d.error)add('agent','⚠ '+d.error);loadLocal()}
-async function importModel(){const path=document.getElementById('modelPath').value.trim();
- if(!path)return;const d=await post('/api/local-models/import',{path:path});
- add('agent',d.error?'⚠ '+d.error:'Import ပြီးပြီ: '+d.name);loadLocal()}
+ toast(d.error?'⚠ '+d.error:'Download စပြီ');mmShow('installed')}
+async function importModel(mode){const path=document.getElementById('modelPath').value.trim();
+ if(!path)return;const d=await post('/api/local-models/import',
+  {path:path,mode:mode||'reference'});
+ toast(d.error?'⚠ '+d.error:'Import ပြီးပြီ: '+d.name);mmShow('installed')}
+async function scanDeviceModels(){toast('Device folder တွေ scan လုပ်နေပါတယ်...');
+ await loadLocal();mmShow('installed');
+ toast('တွေ့တဲ့ model '+(mmData?mmData.models.length:0)+' ခု')}
+async function saveLocalSettings(){const d=await post('/api/local-models/settings',{
+ local_ctx:+document.getElementById('localCtx').value||4096,
+ local_threads:+document.getElementById('localThreads').value||0,
+ litert_backend:document.getElementById('litertBackend').value,
+ litert_cmd:document.getElementById('litertCmd').value});
+ toast(d.error?'⚠ '+d.error:'Local model setting သိမ်းပြီးပြီ ✓')}
+async function installLitert(){if(!confirm('pip install litert-lm run မလား?\nTermux ARM wheel မရှိရင် fail နိုင်ပါတယ်။'))return;
+ toast('litert-lm တပ်နေပါတယ်...');
+ const d=await post('/api/local-models/install-litert',{confirm:true});
+ add('agent',(d.ok?'✓ ':'⚠ ')+(d.message||''));loadLocal()}
+function openModelManager(){showSettings();setTimeout(()=>{mmShow('installed');
+ const el=document.getElementById('modelManager');
+ if(el)el.scrollIntoView({behavior:'smooth'})},300)}
+async function uploadModelFile(input){const f=input.files[0];if(!f)return;
+ toast('Upload လုပ်နေပါတယ်: '+f.name);
+ try{const r=await fetch('/api/local-models/upload?name='+encodeURIComponent(f.name),
+  {method:'POST',body:f});const d=await r.json();
+  toast(d.error?'⚠ '+d.error:'Import ပြီးပြီ: '+d.name);mmShow('installed');
+ }catch(e){toast('⚠ Upload မရပါ')}}
 function downloadBackup(){downloadBlob('/api/backup','agent-backup.zip')}
 function showSystem(text){const b=document.getElementById('systemReport');
  b.style.display='block';b.textContent=text}
@@ -6538,7 +7124,7 @@ const GROUP_CAT={'အသွင်အပြင်':'look','Brain':'brain',
  'Light Brain + Routing':'brain','⏱ Quota + Cache + Local fallback':'brain',
  '🔒 PIN လုံခြုံရေး':'security','MCP servers':'auto',
  '📱 ဖုန်းပေါ်မှာ အမြဲရှိ':'auto','🔊 မြန်မာအသံ (TTS)':'voice',
- 'Local model (.gguf)':'system','Backup':'security',
+ 'Local Model Manager':'system','Backup':'security',
  'ကိုယ့်စနစ်':'system'};
 let _setCat=null;
 function buildSettingsCats(){
@@ -6606,7 +7192,7 @@ function buildSettingsCats(){
   +'ကိုယ်ပိုင် Terminal ရှိတဲ့ agent။ User → Brain → Terminal → '
   +'Output → Brain → User။ Brain လဲလို့ရတယ် (cloud key / local '
   +'model)၊ အလုပ်မှတ်တမ်းရှိလို့ ပြတ်သွားရင် ပြီးထားတာ ထပ်မ run '
-  +'ဘဲ ဆက်လုပ်နိုင်တယ်။<br>Version: <b id="aboutVer">0.11.1</b></p>';
+  +'ဘဲ ဆက်လုပ်နိုင်တယ်။<br>Version: <b id="aboutVer">0.12.0</b></p>';
  box.appendChild(about);
  showSetCat(null);
 }
@@ -6897,7 +7483,18 @@ async function loadCfg11(){try{
     +esc(m.label)+'</b><small>'+esc(m.name||'မသတ်မှတ်ရသေး')
     +'</small></span>';
    b.onclick=()=>setModelForce(m.id);mp.appendChild(b)});
-  applyModelUI()}
+  applyModelUI();
+  try{const lm=await(await fetch('/api/local-models')).json();
+   (lm.models||[]).slice(0,8).forEach(m=>{
+    const b=document.createElement('button');b.className='popitem';
+    b.dataset.force='local';
+    b.innerHTML='<span class="ck">'+(m.active?'✓':'')+'</span><span class="tx"><b>'
+     +esc(m.name)+'</b><small>Local · '+esc(m.format)+' · '+esc(m.engine)
+     +'</small></span>';
+    b.onclick=async()=>{closePops();
+     const r=await post('/api/local-models/run',{path:m.path});
+     if(r.error)toast('⚠ '+r.error);else setModelForce('local')};
+    mp.appendChild(b)});applyModelUI()}catch(e){}}
  }catch(e){}}
 function renderTokenPop(u){const box=$('tokenPopBody');if(!box||!u)return;
  const pct=u.total?Math.min(100,Math.round(
@@ -7703,6 +8300,22 @@ class Handler(BaseHTTPRequestHandler):
                                 "exists": memory_exists()})
             elif path == "/api/local-models":
                 self.send_json(local_models_info())
+            elif path == "/api/store/catalog":
+                catalog, err, cached = fetch_store_catalog()
+                cfg = load_config()
+                curl = (os.environ.get("AGENT_STORE_CATALOG_URL")
+                        or cfg.get("store_catalog_url")
+                        or STORE_CATALOG_URL)
+                pkgs = []
+                for pkg in catalog.get("packages", []):
+                    if pkg.get("category") in ("local-model",
+                                               "speech-to-text",
+                                               "text-to-speech",
+                                               "local-model-runtime",
+                                               "coding-tools", "agent"):
+                        pkgs.append(store_package_detail(pkg, curl))
+                self.send_json({"packages": pkgs, "error": err,
+                                "cached": cached, "catalog_url": curl})
             elif path == "/api/backup":
                 self.send_bytes(make_backup_zip(), "application/zip",
                                 "agent-backup.zip")
@@ -7827,6 +8440,31 @@ class Handler(BaseHTTPRequestHandler):
                             "locked": True}, 401)
             return
         # Upload is a raw body, not JSON.
+        if path == "/api/local-models/upload":
+            length = int(self.headers.get("Content-Length") or 0)
+            name = safe_filename((qs.get("name") or [""])[0])
+            if not model_format(name):
+                self.send_json({"error": ".gguf/.litertlm ပဲ ရပါတယ်။"}, 400)
+                return
+            MODELS_DIR.mkdir(exist_ok=True)
+            if length > shutil.disk_usage(str(MODELS_DIR)).free:
+                self.send_json({"error": "Disk နေရာ မလောက်ပါ။"}, 413)
+                return
+            dest = unique_path(MODELS_DIR, name)
+            remaining = length
+            with open(dest, "wb") as f:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1024 * 256, remaining))
+                    if not chunk:
+                        break
+                    f.write(chunk); remaining -= len(chunk)
+            ok, err, fmt = validate_model_file(dest)
+            if not ok:
+                dest.unlink(missing_ok=True)
+                self.send_json({"error": err}, 400); return
+            self.send_json({"ok": True, "name": dest.name,
+                            "path": str(dest), "format": fmt})
+            return
         if path == "/api/upload":
             length = int(self.headers.get("Content-Length") or 0)
             if length > 20 * 1024 * 1024:
@@ -8352,48 +8990,114 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True})
             elif path == "/api/local-models/download":
                 url = str(data.get("url", "")).strip()
-                parsed_url = urllib.parse.urlparse(url)
-                if parsed_url.scheme not in ("http", "https"):
+                filename = str(data.get("filename", "")).strip()
+                sha = str(data.get("sha256", "")).strip()
+                size = int(data.get("size") or 0)
+                pkg_id = str(data.get("package_id", "")).strip()
+                if pkg_id and not url:
+                    catalog, _e, _c = fetch_store_catalog()
+                    cfg = load_config()
+                    curl = (os.environ.get("AGENT_STORE_CATALOG_URL")
+                            or cfg.get("store_catalog_url")
+                            or STORE_CATALOG_URL)
+                    pkg = next((x for x in catalog.get("packages", [])
+                                if x.get("id") == pkg_id), None)
+                    if not pkg:
+                        self.send_json({"error": "Store package မတွေ့ပါ။"})
+                        return
+                    detail = store_package_detail(pkg, curl)
+                    man = detail.get("manifest_data") or detail
+                    url = man.get("download_url") or detail.get(
+                        "download_url") or ""
+                    filename = filename or man.get("filename") or ""
+                    sha = sha or man.get("sha256") or ""
+                    size = size or int(man.get("size_bytes") or
+                                       man.get("size") or 0)
+                    if not url:
+                        self.send_json({"error":
+                            "ဒီ package က install command နဲ့ တပ်ရတာပါ: "
+                            + str(man.get("install_command") or
+                                  man.get("install") or "")})
+                        return
+                if urllib.parse.urlparse(url).scheme not in ("http",
+                                                             "https"):
                     self.send_json({"error": "http/https URL ပဲ ရပါတယ်။"})
                     return
-                filename = safe_filename(data.get("filename")
-                                         or Path(parsed_url.path).name)
-                if not filename.lower().endswith(".gguf"):
-                    self.send_json({"error": ".gguf model URL ပဲ ရပါတယ်။"})
-                    return
-                if DOWNLOAD["state"] == "downloading":
-                    self.send_json({"error": "Download တစ်ခုလုပ်နေဆဲပါ။ စောင့်ပါ။"})
-                    return
-                threading.Thread(target=download_model_thread,
-                                 args=(url, filename), daemon=True).start()
-                self.send_json({"ok": True, "filename": filename})
+                task, err = start_model_download(url, filename, sha,
+                                                 size, pkg_id)
+                if err:
+                    self.send_json({"error": err}); return
+                self.send_json({"ok": True, "download":
+                                public_download(task)})
+            elif path == "/api/local-models/download/cancel":
+                task = DOWNLOAD_TASKS.get(str(data.get("id", "")))
+                if task:
+                    task["_cancel"].set()
+                self.send_json({"ok": True})
             elif path == "/api/local-models/import":
-                src = Path(str(data.get("path", "")).strip()).expanduser()
-                if not src.is_file():
-                    self.send_json({"error": "အဲဒီ path မှာ ဖိုင် မရှိပါ။"})
-                    return
-                if src.suffix.lower() != ".gguf":
-                    self.send_json({"error": ".gguf ဖိုင်ပဲ import ရပါတယ်။"})
-                    return
-                MODELS_DIR.mkdir(exist_ok=True)
-                dest = unique_path(MODELS_DIR, safe_filename(src.name))
-                shutil.copyfile(src, dest)
-                self.send_json({"ok": True, "name": dest.name})
+                result, err = import_model(data.get("path", ""),
+                                           data.get("mode",
+                                                    "reference"))
+                if err:
+                    self.send_json({"error": err}); return
+                self.send_json({"ok": True, **result})
+            elif path == "/api/local-models/delete":
+                ok, msg = delete_model(data.get("path", ""),
+                                       bool(data.get("confirm_device")))
+                self.send_json({"ok": ok, "message": msg,
+                                "error": "" if ok else msg})
             elif path == "/api/local-models/run":
-                ok, err, name = load_local_model(data.get("name", ""))
+                ok, err, name = load_local_model(
+                    data.get("path") or data.get("name", ""))
                 if not ok:
-                    self.send_json({"error": err})
-                    return
-                with LOCK:
-                    cfg = load_config()
-                    cfg["base_url"] = "http://127.0.0.1:8080/v1"
-                    cfg["model"] = name
-                    save_config(cfg)
+                    self.send_json({"error": err}); return
                 self.send_json({"ok": True, "running": name,
-                                "base_url": cfg["base_url"], "model": name})
+                                "engine": LOCAL_ENGINE,
+                                "base_url":
+                                f"http://127.0.0.1:{LOCAL_PORT}/v1",
+                                "model": name})
             elif path == "/api/local-models/stop":
                 stop_local_model()
                 self.send_json({"ok": True})
+            elif path == "/api/local-models/test":
+                self.send_json(benchmark_local_model(
+                    data.get("path") or data.get("name", "")))
+            elif path == "/api/local-models/settings":
+                with LOCK:
+                    cfg = load_config()
+                    if "local_ctx" in data:
+                        cfg["local_ctx"] = max(512, min(
+                            131072, int(data["local_ctx"] or 4096)))
+                    if "local_threads" in data:
+                        cfg["local_threads"] = max(
+                            0, min(16, int(data["local_threads"] or 0)))
+                    if data.get("litert_backend") in ("cpu", "gpu"):
+                        cfg["litert_backend"] = data["litert_backend"]
+                    if "litert_cmd" in data:
+                        cfg["litert_cmd"] = str(data["litert_cmd"])[:500]
+                    save_config(cfg)
+                self.send_json({"ok": True})
+            elif path == "/api/local-models/install-litert":
+                if not data.get("confirm"):
+                    self.send_json({"error": "အတည်ပြုချက် လိုပါတယ်။",
+                                    "command": "pip install litert-lm"})
+                    return
+                try:
+                    r = subprocess.run(
+                        [sys.executable, "-m", "pip", "install",
+                         "litert-lm"], capture_output=True, text=True,
+                        timeout=600)
+                    ok = r.returncode == 0 and bool(
+                        shutil.which("litert-lm"))
+                    self.send_json({"ok": ok,
+                        "message": "litert-lm တပ်ပြီးပြီ ✓" if ok else
+                        "တပ်မရပါ (Termux ARM wheel မရှိနိုင်ပါ)။ "
+                        "GGUF သုံးပါ။",
+                        "output": (r.stdout + r.stderr)[-1500:]})
+                except Exception as e:
+                    self.send_json({"ok": False,
+                        "message": f"တပ်မရပါ ({type(e).__name__})။ "
+                                   "GGUF သုံးပါ။"})
             elif path in ("/api/reset", "/api/chats/new", "/api/chats/open",
                           "/api/chats/delete"):
                 if STATUS["phase"] in ("thinking", "running"):

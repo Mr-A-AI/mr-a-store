@@ -1,4 +1,4 @@
-# Mr.A Agent v0.11.1 (agent-terminal)
+# Mr.A Agent v0.12.0 (agent-terminal)
 
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
@@ -353,3 +353,17 @@ User ပြတဲ့ compact chat design structure အတိုင်း ပြ�
 10. Backup ခလုတ် နှိပ်ပြီး zip download ရတာ စစ်ပါ။
 11. Screenshot ပို့ပါ — မရတာ/မှားတာ ရှိရင် အဲဒီ screenshot နဲ့
     ပြောပါ။
+
+## v0.12.0 Local Model Manager (GGUF + LiteRT-LM)
+
+Settings > Local Model Manager (drawer > Local Models) မှာ tab ၃ ခု ရှိတယ်။
+
+- **Installed**: `models/` + device folder (`Mr.A AI Data Storage/Mr.A/Models`, Download) က `.gguf`/`.litertlm` တွေ scan ပြတယ်။ Activate / Test (tok/s) / Delete ရတယ်။ Device မူရင်းဖိုင်ကို အတည်ပြုချက်မပါဘဲ မဖျက်ပါ။
+- **Store**: Mr.A Store catalog (`https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/catalog.json`) က model/package တွေ download လုပ်နိုင်တယ်။ Progress/speed/cancel/resume (Range)/SHA256 စစ်တာ ပါတယ်။ Offline ဆို သိမ်းထားတဲ့ catalog ပြမယ်။
+- **Import**: device path ကို Reference (နေရာမစား) သို့မဟုတ် Copy၊ file upload လည်း ရတယ်။ Header စစ်ပြီးမှ လက်ခံတယ်။
+
+Format နှိုင်းယှဉ်:
+- **GGUF + llama.cpp**: ရွေးစရာ model/quant များတယ်၊ Termux CPU မှာ သေချာအလုပ်လုပ်တယ် (`pkg install llama-cpp`)။
+- **LiteRT-LM (.litertlm)**: Gemma ကို Android GPU မှာ ပိုမြန်နိုင်တယ်၊ catalog နည်းတယ်။ `pip install litert-lm` လိုပြီး Termux ARM wheel ရမရ မသေချာပါ — မရရင် GGUF သုံးပါ။ Backend cpu/gpu နဲ့ command template သတ်မှတ်နိုင်တယ်။
+
+ဖုန်းထဲမှာ `gemma-4-E2B-it.litertlm` / `gemma-4-E4B-it.litertlm` ရှိပြီးသားဆိုရင် Import > scan လုပ်ပြီး Reference ထည့်ပါ (ထပ် download မလိုပါ)။

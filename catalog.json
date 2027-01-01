@@ -8,7 +8,7 @@
       "license": "Proprietary (Mr.A project)",
       "manifest": "packages/mr-a-agent/manifest.json",
       "name": "Mr.A Agent",
-      "version": "0.11.1"
+      "version": "0.12.0"
     },
     {
       "category": "speech-to-text",
@@ -81,6 +81,24 @@
       "manifest": "packages/llama-3.2-3b-instruct-gguf/manifest.json",
       "name": "Llama 3.2 3B Instruct (GGUF Q4_K_M)",
       "version": "3b-instruct-q4_k_m"
+    },
+    {
+      "category": "local-model",
+      "description": "LiteRT-LM (.litertlm) model။ Android GPU မှာ မြန်နိုင်တယ်၊ litert-lm CLI လိုတယ်။ (~2.58GB)",
+      "id": "gemma-4-e2b-it-litertlm",
+      "license": "Gemma Terms of Use",
+      "manifest": "packages/gemma-4-e2b-it-litertlm/manifest.json",
+      "name": "Gemma 4 E2B IT (LiteRT-LM)",
+      "version": "gemma-4-it"
+    },
+    {
+      "category": "local-model",
+      "description": "LiteRT-LM (.litertlm) model။ Android GPU မှာ မြန်နိုင်တယ်၊ litert-lm CLI လိုတယ်။ (~3.49GB)",
+      "id": "gemma-4-e4b-it-litertlm",
+      "license": "Gemma Terms of Use",
+      "manifest": "packages/gemma-4-e4b-it-litertlm/manifest.json",
+      "name": "Gemma 4 E4B IT (LiteRT-LM)",
+      "version": "gemma-4-it"
     }
   ],
   "store": "Mr.A Store",

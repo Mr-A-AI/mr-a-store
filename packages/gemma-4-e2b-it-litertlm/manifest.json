@@ -1,0 +1,35 @@
+{
+  "added": "2027-01-02",
+  "category": "local-model",
+  "description": "Gemma 4 LiteRT-LM model for Android GPU/CPU via litert-lm engine.",
+  "description_mm": "LiteRT-LM (.litertlm) model။ Android GPU မှာ မြန်နိုင်တယ်၊ litert-lm CLI လိုတယ်။",
+  "download_url": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+  "entry": "models/gemma-4-E2B-it.litertlm",
+  "filename": "gemma-4-E2B-it.litertlm",
+  "format": "litertlm",
+  "id": "gemma-4-e2b-it-litertlm",
+  "install": {
+    "download": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+    "note": "File ကြီးလို့ git ထဲ မတင်ပါ။ Hugging Face က download လုပ်ပြီး models/ ထဲ သိမ်းပါ၊ ဒါမှမဟုတ် device ထဲ ရှိပြီးသားကို Import Reference လုပ်ပါ။",
+    "type": "external-download"
+  },
+  "license": "Gemma Terms of Use",
+  "license_note": "Google Gemma licence စည်းကမ်း လိုက်နာရမယ်။",
+  "name": "Gemma 4 E2B IT (LiteRT-LM)",
+  "platforms": [
+    "android",
+    "android-termux",
+    "linux"
+  ],
+  "quant": "litertlm",
+  "ram_note_mm": "RAM ~3-4GB၊ Android GPU မှာ GGUF ထက် မြန်နိုင်တယ်။ ဖုန်းထဲ ရှိပြီးသားဆို Import > Reference သုံးပါ။",
+  "recommended": "balanced-litert",
+  "size_bytes": 2580000000,
+  "size_label": "~2.58GB",
+  "source": {
+    "models": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm"
+  },
+  "source_url": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm",
+  "usage": "Mr.A Agent Settings > Local Model Manager > Activate (litert-lm လိုတယ်၊ backend cpu/gpu ရွေးလို့ရတယ်)။",
+  "version": "gemma-4-it"
+}
