@@ -21,13 +21,13 @@
     "windows",
     "macos"
   ],
-  "sha256": "2ea142003ac957ff9f8114cf0786d78b22cbbdc3bc0cb830d04f46dd273a0fbd",
-  "size_bytes": 571490,
+  "sha256": "3dd91740edfc5cfce191ca068550dc0d0390837855a75bb75d1cd7e9098ebb4f",
+  "size_bytes": 584375,
   "source": {
     "path": "packages/mr-a-agent/src",
     "repo": "https://github.com/Mr-A-AI/mr-a-store"
   },
   "source_url": "https://github.com/Mr-A-AI/mr-a-store/tree/main/packages/mr-a-agent/src",
   "usage": "python agent.py",
-  "version": "0.15.0"
+  "version": "0.15.1"
 }

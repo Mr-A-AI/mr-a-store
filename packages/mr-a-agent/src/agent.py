@@ -161,7 +161,7 @@ GOOGLE_TTS_URL = os.environ.get(
 BRAND = "Mr.A Agent"
 CONTEXT_FILES = {"SOUL.md": SOUL_PATH, "USER.md": USER_PATH,
                  "MEMORY.md": LONG_MEMORY_PATH, "memory.md": MEMORY_PATH}
-VERSION = "0.15.0"
+VERSION = "0.15.1"
 ERRORS_MAX = 200 * 1024
 MAX_STEPS = 12
 COMMAND_TIMEOUT = 60
@@ -4997,23 +4997,211 @@ def _dl_scheduler():
         time.sleep(0.5)
 
 
+# ---- Duplicate-download prevention (v0.15.1) --------------------------
+# Identity matching across Store catalog, models/, scanned device
+# folders, imported references and the download queue/.part files.
+# Match by package id, filename (case-insensitive), format, size
+# (catalog sizes are approximate -> 3% tolerance) and sha256 when
+# available. Existing files are never re-downloaded silently; only an
+# explicit force ("ထပ် download" + confirm) overrides.
+
+def _pkg_identity(detail):
+    man = (detail or {}).get("manifest_data") or {}
+    merged = {**man, **{k: v for k, v in (detail or {}).items()
+                        if k != "manifest_data" and v not in (None, "")}}
+    url = merged.get("download_url") or ""
+    filename = merged.get("filename") or (
+        Path(urllib.parse.urlparse(url).path).name if url else "")
+    return {
+        "id": merged.get("id") or merged.get("package_id") or "",
+        "filename": safe_filename(filename) if filename else "",
+        "size": int(merged.get("size_bytes") or merged.get("size") or 0),
+        "sha256": (merged.get("sha256") or "").lower(),
+        "format": merged.get("format") or model_format(filename),
+        "category": merged.get("category") or "",
+        "version": str(merged.get("version") or ""),
+        "url": url,
+    }
+
+
+def _size_close(a, b):
+    if not a or not b:
+        return True
+    return abs(int(a) - int(b)) <= max(1024 * 1024, int(b) * 0.03)
+
+
+def _file_sha256(path, limit=64 * 1024 * 1024):
+    """Hash only small files; multi-GB models rely on name+size."""
+    try:
+        p = Path(path)
+        if not p.is_file() or p.stat().st_size > limit:
+            return ""
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return ""
+
+
+def match_existing_package(detail, installed=None):
+    """Existing/queued/partial/conflict match for a Store package, or
+    None. Result: {status, filename, path, size, source, task_id,
+    done, total, match, note}."""
+    ident = _pkg_identity(detail)
+    fname, size, sha = ident["filename"], ident["size"], ident["sha256"]
+    if ident["id"] == "mr-a-agent":
+        def _ver(v):
+            return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+        if ident["version"] and _ver(VERSION) >= _ver(ident["version"]):
+            return {"status": "existing", "filename": fname,
+                    "path": str(BASE_DIR / "agent.py"),
+                    "size": size, "source": "installed",
+                    "match": "version",
+                    "note": f"v{VERSION} တပ်ပြီးသားပါ။"}
+        return None
+    if not fname:
+        return None
+    load_download_journal()
+    # 1) Queue / journal tasks (package id or filename).
+    with DL_LOCK:
+        tasks = list(DOWNLOAD_TASKS.values())
+    for t in tasks:
+        same = (ident["id"] and t.get("package_id") == ident["id"]) or \
+            t.get("filename", "").lower() == fname.lower()
+        if not same:
+            continue
+        if t["state"] in DL_ACTIVE_STATES:
+            return {"status": "queued", "filename": fname,
+                    "path": str(MODELS_DIR / fname), "size": size,
+                    "source": "queue", "task_id": t["id"],
+                    "done": t.get("done", 0), "total": t.get("total", 0),
+                    "match": "queue",
+                    "note": "Download queue ထဲမှာ ရှိနေပြီးသားပါ။"}
+        if t["state"] in ("paused", "error", "cancelled"):
+            done = _dl_disk_done(t)
+            if done:
+                return {"status": "partial", "filename": fname,
+                        "path": str(MODELS_DIR / fname), "size": size,
+                        "source": "queue", "task_id": t["id"],
+                        "done": done, "total": t.get("total", 0) or size,
+                        "match": "partial",
+                        "note": "ရပြီးသား အပိုင်းကနေ ဆက်ဆွဲမယ်။"}
+        if t["state"] == "done":
+            dest = MODELS_DIR / t["filename"]
+            if dest.is_file():
+                return {"status": "existing", "filename": fname,
+                        "path": str(dest), "size": dest.stat().st_size,
+                        "source": "models", "match": "downloaded",
+                        "note": "Download ပြီးသားပါ။"}
+    # 2) Installed / scanned / imported-reference models.
+    if installed is None:
+        installed = list_installed_models() if model_format(fname) else []
+    conflict = None
+    for m in installed:
+        if m["name"].lower() != fname.lower():
+            if sha and _file_sha256(m["path"]) == sha:
+                return {"status": "existing", "filename": fname,
+                        "path": m["path"], "size": m["size"],
+                        "source": m.get("source", ""), "match": "sha256",
+                        "note": "SHA256 တူတဲ့ ဖိုင် ရှိပြီးသားပါ။"}
+            continue
+        if ident["format"] and m.get("format") and \
+                ident["format"] != m["format"]:
+            continue
+        if sha:
+            recorded = next((t.get("sha256") for t in tasks
+                             if t.get("filename", "").lower()
+                             == fname.lower() and t.get("sha256")), "")
+            actual = _file_sha256(m["path"]) or recorded
+            if actual and actual.lower() != sha:
+                conflict = {"status": "conflict", "filename": fname,
+                            "path": m["path"], "size": m["size"],
+                            "source": m.get("source", ""),
+                            "match": "sha256-mismatch",
+                            "note": "နာမည်တူပေမဲ့ SHA256 မတူပါ။"}
+                continue
+        if not _size_close(m["size"], size):
+            conflict = {"status": "conflict", "filename": fname,
+                        "path": m["path"], "size": m["size"],
+                        "source": m.get("source", ""),
+                        "match": "size-mismatch",
+                        "note": "နာမည်တူပေမဲ့ size မတူပါ "
+                                f"({m['size']} vs {size})။"}
+            continue
+        return {"status": "existing", "filename": fname,
+                "path": m["path"], "size": m["size"],
+                "source": m.get("source", ""), "match": "filename+size",
+                "note": "ရှိပြီးသားပါ။"}
+    # 3) models/ destination (non-model packages: .tzf.gz etc.).
+    dest = MODELS_DIR / fname
+    if dest.is_file():
+        if _size_close(dest.stat().st_size, size):
+            return {"status": "existing", "filename": fname,
+                    "path": str(dest), "size": dest.stat().st_size,
+                    "source": "models", "match": "filename+size",
+                    "note": "ရှိပြီးသားပါ။"}
+        conflict = conflict or {
+            "status": "conflict", "filename": fname, "path": str(dest),
+            "size": dest.stat().st_size, "source": "models",
+            "match": "size-mismatch",
+            "note": "နာမည်တူပေမဲ့ size မတူပါ။"}
+    if conflict:
+        return conflict
+    # 4) Orphan .part / segments: resume, never restart from zero.
+    part = MODELS_DIR / (fname + ".part")
+    done = part.stat().st_size if part.is_file() else 0
+    if not done:
+        for seg in MODELS_DIR.glob(fname + ".part.seg*"):
+            done += seg.stat().st_size if seg.is_file() else 0
+    if done:
+        return {"status": "partial", "filename": fname,
+                "path": str(dest), "size": size, "source": "models",
+                "done": done, "total": size, "match": "partial",
+                "note": "ရပြီးသား အပိုင်းကနေ ဆက်ဆွဲမယ်။"}
+    return None
+
+
+def annotate_store_existing(pkgs):
+    """Attach existing/queued/partial/conflict info to catalog rows."""
+    installed = list_installed_models()
+    for pkg in pkgs:
+        if pkg.get("download_url") or \
+                (pkg.get("manifest_data") or {}).get("download_url"):
+            match = match_existing_package(pkg, installed=installed)
+            if match:
+                pkg["existing"] = match
+    return pkgs
+
+
 def start_model_download(url, filename, sha256="", size=0, pkg_id="",
-                         priority=0):
+                         priority=0, force=False):
     filename = safe_filename(filename or Path(
         urllib.parse.urlparse(url).path).name)
     if not model_format(filename) and not filename.endswith(
             (".tzf.gz", ".zip")):
         return None, "Model/package ဖိုင်အမျိုးအစား မမှန်ပါ။"
     load_download_journal()
-    with DL_LOCK:
-        for t in DOWNLOAD_TASKS.values():
-            if t["filename"] == filename and t["state"] in \
-                    DL_ACTIVE_STATES + ("paused",):
-                return None, "ဒီ model ကို download လုပ်နေဆဲ/queue ထဲမှာပါ။"
+    match = match_existing_package({
+        "id": pkg_id, "filename": filename, "size_bytes": int(size or 0),
+        "sha256": sha256, "download_url": url,
+        "format": model_format(filename)})
+    if match and not force:
+        if match["status"] == "existing":
+            return None, (f"✓ {filename} ရှိပြီးသားပါ "
+                          f"({match['path']})။ ထပ် download မလုပ်ပါ။")
+        if match["status"] == "queued":
+            return None, "ဒီ model ကို download လုပ်နေဆဲ/queue ထဲမှာပါ။"
+        if match["status"] == "conflict":
+            return None, (f"⚠ {match['note']} ရှိပြီးသားကို ဖုံးရေးပြီး "
+                          "ထပ် download လုပ်ချင်ရင် အတည်ပြုပါ။")
+        if match["status"] == "partial" and match.get("task_id"):
+            task, err = download_control(match["task_id"], "resume")
+            if task and not err:
+                task["note"] = "ရပြီးသား အပိုင်းကနေ ဆက်ဆွဲမယ်။"
+                return task, ""
     MODELS_DIR.mkdir(exist_ok=True)
-    dest = MODELS_DIR / filename
-    if dest.is_file() and size and dest.stat().st_size == int(size):
-        return None, "ဒီ model ရှိပြီးသားပါ။"
     if size:
         part = MODELS_DIR / (filename + ".part")
         have = part.stat().st_size if part.is_file() else 0
@@ -8031,29 +8219,69 @@ async function loadStore(){const box=document.getElementById('storeModels');
    if(!ids.length){toast('Package အရင် ရွေးပါ');return}
    const r=await post('/api/local-models/download',{package_ids:ids});
    toast(r.error?'⚠ '+r.error:'Queue ထဲ ထည့်ပြီ: '+(r.downloads||[]).length+' ခု'
+    +((r.skipped||[]).length?' · ရှိပြီးသား ကျော်လိုက်တယ် '
+     +r.skipped.length+' ခု':'')
     +((r.errors||[]).length?' · '+r.errors.join('; '):''));
    mmShow('installed')};
   (d.packages||[]).forEach(pkg=>{const man=pkg.manifest_data||pkg;
    const row=document.createElement('div');row.className='mmrow';
    const size=man.size_bytes||man.size||0;
+   const ex=pkg.existing||null;
+   const exNote=ex?(ex.status==='existing'
+     ?'<br>✓ ရှိပြီးသား · '+fmtSize(ex.size||size)+' · '+esc(ex.path||'')
+     :ex.status==='queued'?'<br>⬇ Download queue ထဲမှာပါ'
+     :ex.status==='partial'?'<br>⏸ ရပြီးသား '+fmtSize(ex.done||0)
+      +' — ဆက်ဆွဲလို့ရတယ်'
+     :'<br>⚠ '+esc(ex.note||'နာမည်တူ ဖိုင် ရှိတယ်')+' · '+esc(ex.path||'')):'';
    row.innerHTML='<span class="mmtx"><b>'+esc(pkg.name)+'</b> '
-    +'<span class="mmbadge">'+esc(pkg.category)+'</span><small>'
-    +esc(pkg.description||'')+(size?' · '+fmtSize(size):'')
-    +' · '+esc(pkg.license||'')+'</small></span>';
+    +'<span class="mmbadge">'+esc(pkg.category)+'</span>'
+    +(ex&&ex.status==='existing'?' <span class="mmbadge on">✓ ရှိပြီးသား</span>':'')
+    +'<small>'+esc(pkg.description||'')+(size?' · '+fmtSize(size):'')
+    +' · '+esc(pkg.license||'')+exNote+'</small></span>';
    const dl=man.download_url||pkg.download_url;
-   if(dl){const pick=document.createElement('input');
+   const acts=document.createElement('span');acts.className='mmacts';
+   const startDl=async(force)=>{const r=await post(
+     '/api/local-models/download',{package_id:pkg.id,force:!!force});
+    toast(r.error?'⚠ '+r.error:'Download စပြီ: '+pkg.name);
+    mmShow('installed')};
+   if(dl&&!(ex&&['existing','queued'].includes(ex.status))){
+    const pick=document.createElement('input');
     pick.type='checkbox';pick.className='dlpick';pick.value=pkg.id;
     pick.style.cssText='width:20px;height:20px;flex:none';
     row.prepend(pick)}
+   if(ex&&ex.status==='existing'&&ex.path&&/\.(gguf|litertlm)$/i.test(ex.path)){
+    const run=document.createElement('button');run.textContent='Activate';
+    run.onclick=async()=>{run.disabled=true;
+     const r=await post('/api/local-models/run',{path:ex.path});
+     if(r.error)showEngineGuide(r.error,ex.path.endsWith('.gguf')?'gguf':'litertlm');
+     else{setModelForce('local');toast('Local model active ✓')}
+     mmShow('installed')};
+    const test=document.createElement('button');test.textContent='Test';
+    test.onclick=async()=>{test.disabled=true;test.textContent='စမ်းနေ...';
+     const r=await post('/api/local-models/test',{path:ex.path});
+     if(r.error)showEngineGuide(r.error,'gguf');
+     add('agent',r.error?'⚠ '+r.error:'🧪 '+r.model+' · '+r.tok_per_sec
+      +' tok/s\n'+r.answer);mmShow('installed')};
+    acts.append(run,test)}
    const b=document.createElement('button');
-   b.textContent=dl?'Download':'Install command';
-   b.onclick=async()=>{if(!dl){copyText(man.install_command||pkg.install_command||man.install||'');
-     toast('Install command ကူးပြီးပြီ');return}
-    b.disabled=true;b.textContent='ဆွဲနေပြီ...';
-    const r=await post('/api/local-models/download',{package_id:pkg.id});
-    toast(r.error?'⚠ '+r.error:'Download စပြီ: '+pkg.name);
-    mmShow('installed')};
-   row.appendChild(b);box.appendChild(row)});
+   if(!dl){b.textContent='Install command';
+    b.onclick=()=>{copyText(man.install_command||pkg.install_command||man.install||'');
+     toast('Install command ကူးပြီးပြီ')}}
+   else if(ex&&ex.status==='existing'){b.textContent='✓ ရှိပြီးသား';
+    b.disabled=true;
+    const again=document.createElement('button');
+    again.textContent='ထပ် download';again.title='ရှိပြီးသားကို ဖုံးရေးမယ်';
+    again.onclick=()=>{if(confirm(pkg.name+' ရှိပြီးသားပါ။\n'
+      +ex.path+'\nထပ် download လုပ်ပြီး ဖုံးရေးမလား?'))startDl(true)};
+    acts.appendChild(again)}
+   else if(ex&&ex.status==='queued'){b.textContent='Queue ထဲမှာ';b.disabled=true}
+   else if(ex&&ex.status==='partial'){b.textContent='Resume';
+    b.onclick=()=>startDl(false)}
+   else if(ex&&ex.status==='conflict'){b.textContent='⚠ စစ်ပြီး download';
+    b.onclick=()=>{if(confirm((ex.note||'')+'\n'+ex.path
+      +'\nဖုံးရေးပြီး download လုပ်မလား?'))startDl(true)}}
+   else{b.textContent='Download';b.onclick=()=>startDl(false)}
+   acts.appendChild(b);row.appendChild(acts);box.appendChild(row)});
   if(!(d.packages||[]).length)
    box.innerHTML='<p class="muted">Package မတွေ့ပါ။</p>';
  }catch(e){box.innerHTML='<p class="muted">⚠ Store ယူမရပါ။</p>'}}
@@ -9959,6 +10187,7 @@ class Handler(BaseHTTPRequestHandler):
                                                "local-model-runtime",
                                                "coding-tools", "agent"):
                         pkgs.append(store_package_detail(pkg, curl))
+                annotate_store_existing(pkgs)
                 self.send_json({"packages": pkgs, "error": err,
                                 "cached": cached, "catalog_url": curl,
                                 "bundled": bool(catalog.get("bundled"))})
@@ -10687,7 +10916,7 @@ class Handler(BaseHTTPRequestHandler):
                     curl = (os.environ.get("AGENT_STORE_CATALOG_URL")
                             or cfg.get("store_catalog_url")
                             or STORE_CATALOG_URL)
-                    wanted, results, errors = [], [], []
+                    wanted, results, errors, skipped = [], [], [], []
                     for pid in pkg_ids[:20]:
                         pkg = next((x for x in catalog.get("packages", [])
                                     if x.get("id") == pid), None)
@@ -10701,6 +10930,14 @@ class Handler(BaseHTTPRequestHandler):
                         if not durl:
                             errors.append(
                                 f"{pid}: install command package ပါ")
+                            continue
+                        match = match_existing_package(detail)
+                        if match and match["status"] in (
+                                "existing", "queued", "conflict"):
+                            skipped.append(
+                                {"id": pid, "status": match["status"],
+                                 "path": match.get("path", ""),
+                                 "note": match.get("note", "")})
                             continue
                         wanted.append((pid, durl, man.get("filename") or "",
                                        man.get("sha256") or "",
@@ -10725,6 +10962,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"ok": bool(results),
                                     "downloads": results,
                                     "errors": errors,
+                                    "skipped": skipped,
                                     "summary": downloads_summary()})
                     return
                 url = str(data.get("url", "")).strip()
@@ -10761,10 +10999,16 @@ class Handler(BaseHTTPRequestHandler):
                                                              "https"):
                     self.send_json({"error": "http/https URL ပဲ ရပါတယ်။"})
                     return
-                task, err = start_model_download(url, filename, sha,
-                                                 size, pkg_id)
+                task, err = start_model_download(
+                    url, filename, sha, size, pkg_id,
+                    force=bool(data.get("force")))
                 if err:
-                    self.send_json({"error": err}); return
+                    match = match_existing_package({
+                        "id": pkg_id, "filename": filename,
+                        "size_bytes": size, "sha256": sha,
+                        "download_url": url})
+                    self.send_json({"error": err, "existing": match})
+                    return
                 self.send_json({"ok": True, "download":
                                 public_download(task)})
             elif path in ("/api/local-models/download/cancel",

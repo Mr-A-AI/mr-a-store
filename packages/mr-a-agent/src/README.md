@@ -1,4 +1,4 @@
-# Mr.A Agent v0.15.0 (agent-terminal)
+# Mr.A Agent v0.15.1 (agent-terminal)
 
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
@@ -456,3 +456,16 @@ Public product အတွက် foundation ပြန်ချထားတယ် �
 - Server ဖိုင် ပြောင်းသွားရင် (ETag/size) အဲဒီဖိုင်တစ်ခုပဲ အစက
   ပြန်ဆွဲပြီး note ပြတယ်။ Cancel မှာ `.part` ထားမယ်/ဖျက်မယ်
   ရွေးနိုင်တယ်။ Bandwidth limit (KB/s) setting ပါတယ်။
+
+
+## v0.15.1 Duplicate-download prevention
+Store catalog, models/, scanned device folders, imported references and
+the download queue/.part files are identity-matched by package id,
+filename, format, size (3% tolerance for approximate catalog sizes) and
+sha256 when available. Existing packages show "✓ ရှိပြီးသား" with
+location/size plus Activate/Test; Download is disabled (only explicit
+"ထပ် download" with confirm re-downloads). Download-all skips existing
+with a summary, the queue API rejects duplicates with a reason, partial
+.part files resume instead of restarting, and same-filename
+size/sha conflicts warn and ask first. Scanned Gemma .litertlm files
+match their Store packages.
