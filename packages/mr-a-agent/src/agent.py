@@ -161,7 +161,7 @@ GOOGLE_TTS_URL = os.environ.get(
 BRAND = "Mr.A Agent"
 CONTEXT_FILES = {"SOUL.md": SOUL_PATH, "USER.md": USER_PATH,
                  "MEMORY.md": LONG_MEMORY_PATH, "memory.md": MEMORY_PATH}
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 ERRORS_MAX = 200 * 1024
 MAX_STEPS = 12
 COMMAND_TIMEOUT = 60
@@ -427,7 +427,9 @@ def default_config():
             "schema_version": CONFIG_SCHEMA_VERSION,
             "language": os.environ.get("MR_A_LANG", "my"),
             "model_scan_dirs": [], "shell": "",
-            "update_check": True}
+            "update_check": True, "download_concurrency": 3,
+            "download_segments": 4, "download_max_retries": 0,
+            "download_bandwidth_kbps": 0}
 
 
 # ---- PIN encryption (stdlib only) -------------------------------------
@@ -4720,8 +4722,12 @@ def local_models_info():
                 "disk_free": shutil.disk_usage(
                     str(MODELS_DIR if MODELS_DIR.exists()
                         else BASE_DIR)).free,
-                "downloads": [public_download(t)
-                              for t in DOWNLOAD_TASKS.values()],
+                "downloads": [public_download(t) for t in sorted(
+                    DOWNLOAD_TASKS.values(),
+                    key=lambda t: (-t.get("priority", 0),
+                                   t.get("created", 0)))],
+                "download_summary": downloads_summary(),
+                "download_settings": _dl_cfg(),
                 "download": dict(DOWNLOAD),
                 "platform": PLATFORM, "engines": engine_status(cfg),
                 "scan_dirs": [str(d) for d in scan_model_dirs(cfg)],
@@ -4794,135 +4800,752 @@ def store_package_detail(pkg, catalog_url=""):
     return out
 
 
-def start_model_download(url, filename, sha256="", size=0, pkg_id=""):
+# ---- Robust Download Manager (v0.15.0) --------------------------------
+# Parallel queue + auto-reconnect Range resume + persistent journal +
+# segmented large files. Server-side threads: browser close / chat switch
+# never stops a download. Downloaded bytes live in <name>.part (or
+# <name>.part.segN) and are never discarded on disconnect; only an
+# explicit cancel-with-delete or a changed remote file (ETag/size)
+# restarts that one file.
+DL_LOCK = threading.RLock()
+DL_SCHEDULER_STARTED = False
+DL_WAKE_HELD = False
+DL_BW = {"next": 0.0}          # shared bandwidth limiter state
+DL_ACTIVE_STATES = ("queued", "downloading", "retrying", "verifying")
+DL_SEGMENT_MIN = int(os.environ.get("MR_A_DL_SEGMENT_MIN", str(8 * 1024 * 1024)))
+
+
+class _DLRetry(Exception):
+    pass
+
+
+class _DLFatal(Exception):
+    pass
+
+
+class _DLPaused(Exception):
+    pass
+
+
+class _DLCancelled(Exception):
+    pass
+
+
+def _dl_journal_path():
+    return MODELS_DIR / "downloads.json"
+
+
+def _dl_cfg():
+    cfg = load_config()
+    return {
+        "concurrency": max(1, min(8, int(cfg.get("download_concurrency")
+                                          or 3))),
+        "segments": max(1, min(8, int(cfg.get("download_segments") or 4))),
+        "max_retries": max(0, int(cfg.get("download_max_retries") or 0)),
+        "bandwidth_kbps": max(0, int(cfg.get("download_bandwidth_kbps")
+                                     or 0)),
+    }
+
+
+def _dl_part(task):
+    return MODELS_DIR / (task["filename"] + ".part")
+
+
+def _dl_seg_path(task, i):
+    return MODELS_DIR / (task["filename"] + f".part.seg{i}")
+
+
+def _dl_disk_done(task):
+    """Exact bytes on disk — journal 'done' is never trusted above this."""
+    if task.get("segmented") and task.get("segments"):
+        total = 0
+        for i, seg in enumerate(task["segments"]):
+            p = _dl_seg_path(task, i)
+            have = p.stat().st_size if p.is_file() else 0
+            seg["done"] = min(have, seg["end"] - seg["start"] + 1)
+            total += seg["done"]
+        return total
+    p = _dl_part(task)
+    return p.stat().st_size if p.is_file() else 0
+
+
+def _dl_save_journal():
+    try:
+        MODELS_DIR.mkdir(exist_ok=True)
+        rows = []
+        with DL_LOCK:
+            tasks = sorted(DOWNLOAD_TASKS.values(),
+                           key=lambda t: t.get("created", 0))
+            for t in tasks[-40:]:
+                rows.append({k: v for k, v in t.items()
+                             if not k.startswith("_")})
+        tmp = _dl_journal_path().with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=1),
+                       encoding="utf-8")
+        tmp.replace(_dl_journal_path())
+    except Exception:
+        pass
+
+
+def _dl_touch(task, save=True):
+    task["updated"] = int(time.time())
+    if task.get("total"):
+        task["percent"] = min(100, int(task.get("done", 0) * 100
+                                       / task["total"]))
+        remain = max(0, task["total"] - task.get("done", 0))
+        task["eta"] = int(remain / task["speed"]) \
+            if task.get("speed") else 0
+    DOWNLOAD.update({"state": task["state"],
+                     "filename": task["filename"],
+                     "done": task.get("done", 0),
+                     "total": task.get("total", 0),
+                     "error": task.get("error", "")})
+    if save:
+        _dl_save_journal()
+
+
+def downloads_summary():
+    with DL_LOCK:
+        tasks = list(DOWNLOAD_TASKS.values())
+    active = [t for t in tasks if t["state"] in
+              ("downloading", "retrying", "verifying")]
+    queued = [t for t in tasks if t["state"] == "queued"]
+    paused = [t for t in tasks if t["state"] == "paused"]
+    return {"active": len(active), "queued": len(queued),
+            "paused": len(paused),
+            "speed": sum(t.get("speed", 0) for t in active),
+            "done": sum(t.get("done", 0) for t in active + queued),
+            "total": sum(t.get("total", 0) for t in active + queued)}
+
+
+def _dl_wake_update():
+    global DL_WAKE_HELD
+    busy = downloads_summary()["active"] + downloads_summary()["queued"] > 0
+    if busy and not DL_WAKE_HELD:
+        ok, _e = wakelock(True)
+        DL_WAKE_HELD = bool(ok)
+    elif not busy and DL_WAKE_HELD:
+        wakelock(False)
+        DL_WAKE_HELD = False
+
+
+def load_download_journal():
+    """Restart recovery: incomplete downloads auto-resume from disk bytes."""
+    try:
+        rows = json.loads(_dl_journal_path().read_text(encoding="utf-8"))
+    except Exception:
+        rows = []
+    resumed = 0
+    with DL_LOCK:
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or not row.get("url") \
+                    or not row.get("filename"):
+                continue
+            task = dict(row)
+            task.setdefault("id", hashlib.sha1(
+                (task["url"] + task["filename"]).encode()).hexdigest()[:12])
+            if task["id"] in DOWNLOAD_TASKS:
+                continue
+            task["_cancel"] = False
+            task["_pause"] = False
+            task["speed"] = 0
+            task["done"] = _dl_disk_done(task)
+            if task.get("state") in ("downloading", "retrying",
+                                     "verifying", "queued"):
+                task["state"] = "queued"      # auto-resume
+                task["note"] = ("Server ပြန်ပွင့်လို့ ကျန်တဲ့နေရာက "
+                                "အလိုအလျောက် ဆက်ဆွဲမယ်။")
+                resumed += 1
+            DOWNLOAD_TASKS[task["id"]] = task
+    if DOWNLOAD_TASKS:
+        _dl_ensure_scheduler()
+        _dl_save_journal()
+    return resumed
+
+
+def _dl_ensure_scheduler():
+    global DL_SCHEDULER_STARTED
+    with DL_LOCK:
+        if DL_SCHEDULER_STARTED:
+            return
+        DL_SCHEDULER_STARTED = True
+    threading.Thread(target=_dl_scheduler, daemon=True,
+                     name="download-scheduler").start()
+
+
+def _dl_scheduler():
+    while True:
+        try:
+            limit = _dl_cfg()["concurrency"]
+            with DL_LOCK:
+                running = sum(1 for t in DOWNLOAD_TASKS.values()
+                              if t.get("_running"))
+                queued = sorted(
+                    (t for t in DOWNLOAD_TASKS.values()
+                     if t["state"] == "queued" and not t.get("_running")),
+                    key=lambda t: (-t.get("priority", 0),
+                                   t.get("created", 0)))
+                for task in queued[:max(0, limit - running)]:
+                    task["_running"] = True
+                    task["state"] = "downloading"
+                    threading.Thread(target=_dl_worker, args=(task,),
+                                     daemon=True,
+                                     name="dl-" + task["id"]).start()
+            _dl_wake_update()
+        except Exception:
+            pass
+        time.sleep(0.5)
+
+
+def start_model_download(url, filename, sha256="", size=0, pkg_id="",
+                         priority=0):
     filename = safe_filename(filename or Path(
         urllib.parse.urlparse(url).path).name)
     if not model_format(filename) and not filename.endswith(
             (".tzf.gz", ".zip")):
         return None, "Model/package ဖိုင်အမျိုးအစား မမှန်ပါ။"
-    for t in DOWNLOAD_TASKS.values():
-        if t["state"] == "downloading" and t["filename"] == filename:
-            return None, "ဒီ model ကို download လုပ်နေဆဲပါ။"
+    load_download_journal()
+    with DL_LOCK:
+        for t in DOWNLOAD_TASKS.values():
+            if t["filename"] == filename and t["state"] in \
+                    DL_ACTIVE_STATES + ("paused",):
+                return None, "ဒီ model ကို download လုပ်နေဆဲ/queue ထဲမှာပါ။"
     MODELS_DIR.mkdir(exist_ok=True)
-    free = shutil.disk_usage(str(MODELS_DIR)).free
-    if size and int(size) > free:
-        return None, (f"Disk နေရာ မလောက်ပါ (လွတ် {free // 1048576} MB၊ "
-                      f"လိုတာ {int(size) // 1048576} MB)။")
     dest = MODELS_DIR / filename
     if dest.is_file() and size and dest.stat().st_size == int(size):
         return None, "ဒီ model ရှိပြီးသားပါ။"
+    if size:
+        part = MODELS_DIR / (filename + ".part")
+        have = part.stat().st_size if part.is_file() else 0
+        with DL_LOCK:
+            others = sum(max(0, t.get("total", 0) - t.get("done", 0))
+                         for t in DOWNLOAD_TASKS.values()
+                         if t["state"] in DL_ACTIVE_STATES)
+        free = shutil.disk_usage(str(MODELS_DIR)).free
+        need = max(0, int(size) - have) + others
+        if need > free:
+            return None, (f"Disk နေရာ မလောက်ပါ (လွတ် {free // 1048576} "
+                          f"MB၊ queue အပါအဝင် လိုတာ "
+                          f"{need // 1048576} MB)။")
     tid = hashlib.sha1((url + filename).encode()).hexdigest()[:12]
     task = {"id": tid, "package_id": pkg_id, "url": url,
-            "filename": filename, "state": "downloading", "done": 0,
+            "filename": filename, "state": "queued", "done": 0,
             "activate_prompt": False, "resumed": False,
-            "total": int(size or 0), "speed": 0, "error": "",
-            "sha256": sha256 or "", "_cancel": threading.Event()}
-    DOWNLOAD_TASKS[tid] = task
-    DOWNLOAD.update({"state": "downloading", "filename": filename,
-                     "done": 0, "total": task["total"], "error": ""})
-    threading.Thread(target=_download_task_thread, args=(task,),
-                     daemon=True).start()
+            "total": int(size or 0), "speed": 0, "eta": 0, "percent": 0,
+            "error": "", "note": "", "sha256": sha256 or "",
+            "priority": int(priority or 0), "attempts": 0,
+            "etag": "", "last_modified": "", "range_supported": None,
+            "segmented": False, "segments": [],
+            "created": int(time.time()), "updated": int(time.time()),
+            "_cancel": False, "_pause": False, "_running": False}
+    task["done"] = _dl_disk_done(task)
+    if task["done"]:
+        task["resumed"] = True
+        task["note"] = "ရပြီးသား အပိုင်းကနေ ဆက်ဆွဲမယ်။"
+    with DL_LOCK:
+        DOWNLOAD_TASKS[tid] = task
+    _dl_touch(task)
+    _dl_ensure_scheduler()
     return task, ""
 
 
-def _download_task_thread(task):
-    dest = MODELS_DIR / task["filename"]
-    part = dest.with_name(dest.name + ".part")
-    started, start_done = time.time(), 0
+def _dl_check(task):
+    if task.get("_cancel"):
+        raise _DLCancelled()
+    if task.get("_pause"):
+        raise _DLPaused()
+
+
+def _dl_sleep(task, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        _dl_check(task)
+        time.sleep(min(0.25, max(0.0, end - time.time())))
+
+
+def _dl_throttle(nbytes):
+    kbps = _dl_cfg()["bandwidth_kbps"]
+    if not kbps:
+        return
+    rate = kbps * 1024
+    with DL_LOCK:
+        now = time.time()
+        start = max(now, DL_BW["next"])
+        DL_BW["next"] = start + nbytes / rate
+        wait = start - now
+    if wait > 0:
+        time.sleep(min(wait, 5))
+
+
+def _dl_open(task, start=None, end=None):
+    headers = {"User-Agent": "MrAAgent/" + VERSION}
+    if start is not None:
+        headers["Range"] = f"bytes={start}-" + \
+            (str(end) if end is not None else "")
+    req = urllib.request.Request(task["url"], headers=headers)
+    return urllib.request.urlopen(req, timeout=60)
+
+
+def _dl_probe(task):
+    """Range 0-0 probe: total, ETag, Range support. Raises retry/fatal."""
     try:
-        for _attempt in range(12):
-            have = part.stat().st_size if part.is_file() else 0
-            start_done = have
-            headers = {"User-Agent": "MrAAgent/" + VERSION}
-            if have:
-                headers["Range"] = f"bytes={have}-"
-                task["resumed"] = True
-                task["state"] = "downloading"
-            req = urllib.request.Request(task["url"], headers=headers)
-            try:
-                resp = urllib.request.urlopen(req, timeout=60)
-            except urllib.error.HTTPError as e:
-                if e.code == 416 and have:   # already complete
-                    break
-                raise
-            with resp:
-                status = getattr(resp, "status", 200)
-                if have and status != 206:
-                    have = 0          # server ignored Range: restart
-                    start_done = 0
-                length = int(resp.headers.get("Content-Length") or 0)
-                if length:
-                    task["total"] = have + length
-                mode = "ab" if have else "wb"
-                with open(part, mode) as f:
-                    task["done"] = have
-                    while True:
-                        if task["_cancel"].is_set():
-                            task["state"] = "cancelled"
-                            DOWNLOAD.update({"state": "cancelled"})
-                            return
-                        chunk = resp.read(1024 * 256)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-                        task["done"] += len(chunk)
-                        elapsed = max(0.1, time.time() - started)
-                        task["speed"] = int(
-                            (task["done"] - start_done) / elapsed)
-                        DOWNLOAD.update({"done": task["done"],
-                                         "total": task["total"]})
-            break
-        # (network errors during read propagate to outer handler,
-        #  .part is kept so the next Download tap resumes)
-        if task.get("sha256"):
-            h = hashlib.sha256()
-            with open(part, "rb") as f:
-                for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                    h.update(chunk)
-            if h.hexdigest().lower() != task["sha256"].lower():
-                task.update({"state": "error",
-                             "error": "SHA256 မမှန်ပါ (ဖိုင် ပျက်နေနိုင်တယ်)။ "
-                                      ".part ကို ထားခဲ့ပြီး ပြန် download "
-                                      "လုပ်ပါ။"})
-                DOWNLOAD.update({"state": "error", "error": task["error"]})
-                return
-        if model_format(dest.name):
-            ok, err, _fmt = validate_model_file(part) \
-                if False else (True, "", "")
-            # validate under real name semantics via temp rename check
-            head_ok = True
-            with open(part, "rb") as f:
-                head = f.read(8)
-            if dest.suffix.lower() == ".gguf" and \
-                    not head.startswith(b"GGUF"):
-                head_ok = False
-            if dest.suffix.lower() == ".litertlm":
-                with open(part, "rb") as f:
-                    head32 = f.read(32)
-                head_ok, _e = _litertlm_header_check(
-                    head32, part.stat().st_size)
-            if not head_ok:
-                task.update({"state": "error",
-                             "error": "Download ပြီးပေမဲ့ model header "
-                                      "မမှန်ပါ။"})
-                DOWNLOAD.update({"state": "error", "error": task["error"]})
-                return
-        part.replace(dest)
-        task.update({"state": "done", "done": dest.stat().st_size,
-                     "total": dest.stat().st_size,
-                     "activate_prompt": bool(model_format(dest.name)),
-                     "path": str(dest)})
-        DOWNLOAD.update({"state": "done", "filename": dest.name,
-                         "done": task["done"], "total": task["total"]})
-        log_activity("model_download", dest.name)
+        resp = _dl_open(task, 0, 0)
+    except urllib.error.HTTPError as e:
+        if e.code in (408, 429) or e.code >= 500:
+            raise _DLRetry(f"HTTP {e.code}")
+        if e.code == 416:
+            return
+        raise _DLFatal(f"HTTP {e.code}")
     except Exception as e:
-        log_error("download", f"model download failed: {type(e).__name__}")
-        task.update({"state": "error",
-                     "error": f"Download မရပါ ({type(e).__name__})။ "
-                              "ပြန်နှိပ်ရင် ကျန်တဲ့နေရာက ဆက်ဆွဲမယ်။"})
-        DOWNLOAD.update({"state": "error", "error": task["error"]})
+        raise _DLRetry(type(e).__name__)
+    with resp:
+        status = getattr(resp, "status", 200)
+        etag = resp.headers.get("ETag") or ""
+        modified = resp.headers.get("Last-Modified") or ""
+        total = 0
+        crange = resp.headers.get("Content-Range") or ""
+        m = re.search(r"/(\d+)\s*$", crange)
+        if m:
+            total = int(m.group(1))
+        elif status == 200:
+            total = int(resp.headers.get("Content-Length") or 0)
+        try:
+            resp.read(1)
+        except Exception:
+            pass
+    changed = bool(task.get("etag") and etag
+                   and task["etag"] != etag) or bool(
+        task.get("total") and total and task["total"] != total
+        and _dl_disk_done(task))
+    if changed:
+        # Remote file changed: restart THIS file only, with a note.
+        part = _dl_part(task)
+        if part.is_file():
+            part.unlink()
+        for i in range(len(task.get("segments") or [])):
+            p = _dl_seg_path(task, i)
+            if p.is_file():
+                p.unlink()
+        task["segmented"] = False
+        task["segments"] = []
+        task["done"] = 0
+        task["note"] = ("Server ပေါ်က ဖိုင် ပြောင်းသွားလို့ ဒီဖိုင်တစ်ခုပဲ "
+                        "အစက ပြန်ဆွဲပါတယ်။")
+    if etag:
+        task["etag"] = etag
+    if modified:
+        task["last_modified"] = modified
+    if total:
+        task["total"] = total
+    task["range_supported"] = (status == 206)
+    _dl_touch(task)
 
 
+def _dl_stream(task, resp, f, base_done, seg_len=None):
+    """Stream resp into open file f. Returns bytes written this call."""
+    written = 0
+    last_t, last_done = time.time(), task.get("done", 0)
+    since_sync = 0
+    while True:
+        _dl_check(task)
+        try:
+            chunk = resp.read(1024 * 256)
+        except Exception as e:
+            f.flush()
+            raise _DLRetry(type(e).__name__)
+        if not chunk:
+            break
+        if seg_len is not None:
+            chunk = chunk[:max(0, seg_len - written)]
+            if not chunk:
+                break
+        f.write(chunk)
+        written += len(chunk)
+        since_sync += len(chunk)
+        if since_sync >= 4 * 1024 * 1024:
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except Exception:
+                pass
+            since_sync = 0
+        _dl_throttle(len(chunk))
+        now = time.time()
+        if now - last_t >= 0.5:
+            task["done"] = _dl_disk_done(task) if task.get("segmented") \
+                else base_done + written
+            inst = (task["done"] - last_done) / max(0.1, now - last_t)
+            task["speed"] = int(inst if not task.get("speed")
+                                else task["speed"] * 0.6 + inst * 0.4)
+            last_t, last_done = now, task["done"]
+            _dl_touch(task, save=(now - task.get("_saved_at", 0) > 2))
+            if now - task.get("_saved_at", 0) > 2:
+                task["_saved_at"] = now
+    f.flush()
+    try:
+        os.fsync(f.fileno())
+    except Exception:
+        pass
+    return written
+
+
+def _dl_single(task):
+    part = _dl_part(task)
+    have = part.stat().st_size if part.is_file() else 0
+    if task.get("total") and have > task["total"]:
+        part.unlink()
+        have = 0
+    if task.get("total") and have == task["total"] and have:
+        task["done"] = have
+        return
+    try:
+        resp = _dl_open(task, have if have else None)
+    except urllib.error.HTTPError as e:
+        if e.code == 416 and have and task.get("total") == have:
+            task["done"] = have
+            return
+        if e.code in (408, 429) or e.code >= 500:
+            raise _DLRetry(f"HTTP {e.code}")
+        raise _DLFatal(f"HTTP {e.code}")
+    except Exception as e:
+        raise _DLRetry(type(e).__name__)
+    with resp:
+        status = getattr(resp, "status", 200)
+        if have and status != 206:
+            have = 0                    # server ignored Range
+            task["range_supported"] = False
+            task["note"] = "Server က Range မရလို့ အစက ပြန်ဆွဲပါတယ်။"
+        elif have:
+            task["resumed"] = True
+        length = int(resp.headers.get("Content-Length") or 0)
+        if length:
+            task["total"] = have + length
+        etag = resp.headers.get("ETag") or ""
+        if etag:
+            task["etag"] = etag
+        task["done"] = have
+        _dl_touch(task)
+        with open(part, "ab" if have else "wb") as f:
+            _dl_stream(task, resp, f, have)
+    task["done"] = part.stat().st_size if part.is_file() else 0
+    if task.get("total") and task["done"] < task["total"]:
+        raise _DLRetry("incomplete")
+    if task.get("total") and task["done"] > task["total"]:
+        raise _DLRetry("oversize")
+
+
+def _dl_segment_worker(task, idx, seg, errors):
+    seg_len = seg["end"] - seg["start"] + 1
+    path = _dl_seg_path(task, idx)
+    attempt = 0
+    while True:
+        try:
+            _dl_check(task)
+            have = path.stat().st_size if path.is_file() else 0
+            if have > seg_len:
+                path.unlink()
+                have = 0
+            if have == seg_len:
+                seg["done"] = have
+                return
+            try:
+                resp = _dl_open(task, seg["start"] + have, seg["end"])
+            except urllib.error.HTTPError as e:
+                if e.code in (408, 429) or e.code >= 500:
+                    raise _DLRetry(f"HTTP {e.code}")
+                raise _DLFatal(f"HTTP {e.code}")
+            except Exception as e:
+                raise _DLRetry(type(e).__name__)
+            with resp:
+                if getattr(resp, "status", 200) != 206:
+                    raise _DLFatal("range-ignored")
+                with open(path, "ab" if have else "wb") as f:
+                    _dl_stream(task, resp, f, 0, seg_len=seg_len - have)
+            have = path.stat().st_size if path.is_file() else 0
+            seg["done"] = min(have, seg_len)
+            if have < seg_len:
+                raise _DLRetry("segment-incomplete")
+            return
+        except (_DLPaused, _DLCancelled) as e:
+            errors.append(e)
+            return
+        except _DLFatal as e:
+            errors.append(e)
+            return
+        except _DLRetry:
+            attempt += 1
+            task["attempts"] = task.get("attempts", 0) + 1
+            maxr = _dl_cfg()["max_retries"]
+            if maxr and attempt > maxr:
+                errors.append(_DLFatal("retries-exhausted"))
+                return
+            try:
+                _dl_sleep(task, min(60, 2 ** min(attempt, 6)))
+            except (_DLPaused, _DLCancelled) as e:
+                errors.append(e)
+                return
+
+
+def _dl_segmented(task, nseg):
+    total = task["total"]
+    if not task.get("segments"):
+        bounds = []
+        step = (total + nseg - 1) // nseg
+        for i in range(nseg):
+            start = i * step
+            end = min(total - 1, start + step - 1)
+            if start <= end:
+                bounds.append({"start": start, "end": end, "done": 0})
+        task["segments"] = bounds
+        task["segmented"] = True
+        # A previous single-stream .part cannot be split safely by
+        # position unless it is a true prefix; keep it as segment 0's
+        # prefix when it fits, else discard only the overshoot part.
+        part = _dl_part(task)
+        if part.is_file() and part.stat().st_size:
+            have = part.stat().st_size
+            first_len = bounds[0]["end"] - bounds[0]["start"] + 1
+            if have <= first_len and not _dl_seg_path(task, 0).exists():
+                part.replace(_dl_seg_path(task, 0))
+                task["resumed"] = True
+            elif have > first_len:
+                part.unlink()
+                task["note"] = ("Segment download အတွက် အပိုင်းခွဲပြီး "
+                                "ဆက်ဆွဲပါတယ်။")
+    task["done"] = _dl_disk_done(task)
+    _dl_touch(task)
+    errors = []
+    threads = [threading.Thread(target=_dl_segment_worker,
+                                 args=(task, i, seg, errors),
+                                 daemon=True)
+               for i, seg in enumerate(task["segments"])]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    task["done"] = _dl_disk_done(task)
+    _dl_touch(task)
+    for e in errors:
+        if isinstance(e, (_DLPaused, _DLCancelled)):
+            raise e
+    if errors:
+        if any(str(e) == "range-ignored" for e in errors):
+            for i in range(len(task["segments"])):
+                p = _dl_seg_path(task, i)
+                if p.is_file():
+                    p.unlink()
+            task["segmented"] = False
+            task["segments"] = []
+            task["range_supported"] = False
+            task["note"] = "Server က Range မရလို့ single-stream ဆွဲပါတယ်။"
+            _dl_single(task)
+            return
+        raise _DLFatal(str(errors[0]))
+    if task["done"] < total:
+        raise _DLRetry("segments-incomplete")
+    # Merge segments into .part in order, then verify in _dl_finish.
+    part = _dl_part(task)
+    with open(part, "wb") as out:
+        for i in range(len(task["segments"])):
+            with open(_dl_seg_path(task, i), "rb") as f:
+                shutil.copyfileobj(f, out, 1024 * 1024)
+        out.flush()
+        try:
+            os.fsync(out.fileno())
+        except Exception:
+            pass
+    for i in range(len(task["segments"])):
+        _dl_seg_path(task, i).unlink(missing_ok=True)
+    task["segmented"] = False
+    task["segments"] = []
+    task["done"] = part.stat().st_size
+
+
+def _dl_finish(task):
+    dest = MODELS_DIR / task["filename"]
+    part = _dl_part(task)
+    task["state"] = "verifying"
+    _dl_touch(task)
+    if not part.is_file():
+        raise _DLFatal("part-missing")
+    if task.get("sha256"):
+        h = hashlib.sha256()
+        with open(part, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        if h.hexdigest().lower() != task["sha256"].lower():
+            raise _DLFatal("sha256-mismatch")
+    if model_format(dest.name):
+        with open(part, "rb") as f:
+            head = f.read(32)
+        if dest.suffix.lower() == ".gguf" and \
+                not head.startswith(b"GGUF"):
+            raise _DLFatal("header-mismatch")
+        if dest.suffix.lower() == ".litertlm":
+            ok, _e = _litertlm_header_check(head, part.stat().st_size)
+            if not ok:
+                raise _DLFatal("header-mismatch")
+    part.replace(dest)
+    task.update({"state": "done", "done": dest.stat().st_size,
+                 "total": dest.stat().st_size, "speed": 0, "eta": 0,
+                 "percent": 100, "error": "",
+                 "activate_prompt": bool(model_format(dest.name)),
+                 "path": str(dest)})
+    _dl_touch(task)
+    log_activity("model_download", dest.name)
+    notify("Mr.A Agent", f"Download ပြီးပြီ: {dest.name}")
+
+
+def _dl_worker(task):
+    try:
+        attempt = 0
+        while True:
+            try:
+                _dl_check(task)
+                task["state"] = "downloading"
+                task["error"] = ""
+                _dl_touch(task)
+                if not task.get("_probed"):
+                    # Probe every worker run: catches ETag/size change
+                    # before resuming onto stale .part bytes.
+                    _dl_probe(task)
+                    task["_probed"] = True
+                cfg = _dl_cfg()
+                if cfg["segments"] > 1 and task.get("range_supported") \
+                        and task.get("total", 0) >= DL_SEGMENT_MIN:
+                    _dl_segmented(task, cfg["segments"])
+                else:
+                    _dl_single(task)
+                _dl_finish(task)
+                return
+            except _DLPaused:
+                task["state"] = "paused"
+                task["speed"] = 0
+                task["done"] = _dl_disk_done(task)
+                task["note"] = "Pause ထားပါတယ်။ ရပြီးသား အပိုင်း မပျောက်ပါ။"
+                _dl_touch(task)
+                return
+            except _DLCancelled:
+                task["state"] = "cancelled"
+                task["speed"] = 0
+                if task.get("_delete_part"):
+                    part = _dl_part(task)
+                    if part.is_file():
+                        part.unlink()
+                    for i in range(len(task.get("segments") or [])):
+                        _dl_seg_path(task, i).unlink(missing_ok=True)
+                    task["segments"] = []
+                    task["segmented"] = False
+                    task["done"] = 0
+                    task["note"] = "Cancel လုပ်ပြီး .part ဖျက်လိုက်ပါတယ်။"
+                else:
+                    task["done"] = _dl_disk_done(task)
+                    task["note"] = ("Cancel ထားပါတယ်။ .part ကျန်သေးလို့ "
+                                    "Retry နှိပ်ရင် ဆက်ဆွဲမယ်။")
+                _dl_touch(task)
+                return
+            except _DLFatal as e:
+                task["state"] = "error"
+                task["speed"] = 0
+                task["done"] = _dl_disk_done(task)
+                task["error"] = {
+                    "sha256-mismatch": "SHA256 မမှန်ပါ။ .part ထားခဲ့ပါတယ်၊ "
+                                       "Retry စစ်ပါ။",
+                    "header-mismatch": "Download ပြီးပေမဲ့ model header "
+                                       "မမှန်ပါ။",
+                    "retries-exhausted": "ပြန်ချိတ်တာ အကြိမ်ပြည့်သွားပြီ။ "
+                                         ".part ကျန်ပါတယ်၊ Retry နှိပ်ပါ။",
+                }.get(str(e), f"Download မရပါ ({e})။ .part ကျန်ပါတယ်။")
+                _dl_touch(task)
+                log_error("download", f"{task['filename']}: {e}")
+                return
+            except _DLRetry as e:
+                attempt += 1
+                task["attempts"] = task.get("attempts", 0) + 1
+                task["done"] = _dl_disk_done(task)
+                maxr = _dl_cfg()["max_retries"]
+                if maxr and attempt > maxr:
+                    task["state"] = "error"
+                    task["error"] = ("ပြန်ချိတ်တာ အကြိမ်ပြည့်သွားပြီ။ "
+                                     ".part ကျန်ပါတယ်၊ Retry နှိပ်ပါ။")
+                    _dl_touch(task)
+                    return
+                backoff = min(60, 2 ** min(attempt, 6))
+                task["state"] = "retrying"
+                task["speed"] = 0
+                task["note"] = (f"လိုင်းပြတ်သွားတယ် ({e})။ {backoff}s "
+                                "နေရင် အလိုအလျောက် ပြန်ချိတ်ပြီး "
+                                "ကျန်တဲ့နေရာက ဆက်ဆွဲမယ်။")
+                _dl_touch(task)
+                try:
+                    _dl_sleep(task, backoff)
+                except (_DLPaused, _DLCancelled):
+                    continue
+    finally:
+        task["_running"] = False
+        _dl_save_journal()
+        _dl_wake_update()
+
+
+def download_control(task_id, action, delete_part=False, delta=0):
+    """pause/resume/cancel/retry/priority. Returns (task, error)."""
+    load_download_journal()
+    with DL_LOCK:
+        task = DOWNLOAD_TASKS.get(str(task_id))
+    if not task:
+        return None, "Download မတွေ့ပါ။"
+    if action == "pause":
+        if task["state"] in DL_ACTIVE_STATES:
+            task["_pause"] = True
+            if not task.get("_running"):
+                task["state"] = "paused"
+        else:
+            return task, "Pause လုပ်လို့ရတဲ့ အခြေအနေ မဟုတ်ပါ။"
+    elif action in ("resume", "retry"):
+        if task["state"] in ("paused", "error", "cancelled"):
+            task["_pause"] = False
+            task["_cancel"] = False
+            task["_delete_part"] = False
+            task["error"] = ""
+            task["_probed"] = False
+            task["state"] = "queued"
+            task["done"] = _dl_disk_done(task)
+        else:
+            return task, "Resume လုပ်လို့ရတဲ့ အခြေအနေ မဟုတ်ပါ။"
+    elif action == "cancel":
+        task["_delete_part"] = bool(delete_part)
+        task["_cancel"] = True
+        task["_pause"] = False
+        if not task.get("_running"):
+            task["state"] = "cancelled"
+            if delete_part:
+                part = _dl_part(task)
+                if part.is_file():
+                    part.unlink()
+                for i in range(len(task.get("segments") or [])):
+                    _dl_seg_path(task, i).unlink(missing_ok=True)
+                task["segments"] = []
+                task["segmented"] = False
+                task["done"] = 0
+    elif action == "priority":
+        task["priority"] = int(task.get("priority", 0)) + int(delta or 0)
+    elif action == "clear":
+        if task["state"] in ("done", "error", "cancelled"):
+            with DL_LOCK:
+                DOWNLOAD_TASKS.pop(task["id"], None)
+            _dl_save_journal()
+            return task, ""
+        return task, "ပြီးမှပဲ ရှင်းလို့ရပါတယ်။"
+    else:
+        return None, "Unknown download action."
+    _dl_touch(task)
+    _dl_ensure_scheduler()
+    return task, ""
+
+
+def download_model_thread(url, filename):
+    task, _err = start_model_download(url, filename)
+    return task
 def import_model(path, mode="reference"):
     src = Path(str(path or "").strip()).expanduser()
     ok, err, fmt = validate_model_file(src)
@@ -5095,10 +5718,6 @@ def stop_local_model():
     if proc and proc.poll() is None:
         kill_proc(proc)
 
-
-def download_model_thread(url, filename):
-    task, _err = start_model_download(url, filename)
-    return task
 
 
 def benchmark_local_model(path=""):
@@ -6263,7 +6882,7 @@ padding:8px;margin:7px 0;font-size:12.5px}
   <button class="navbtn" data-nav="tasks" onclick="switchView('tasks')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4M12 11.5 6.5 16.5M12 11.5l5.5 5"/></svg><span>နောက်ခံ</span></button>
   <div class="seclabel">MORE</div>
   <button class="navbtn" data-nav="library" onclick="switchView('library')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg><span>Library</span></button>
-  <button class="navbtn" onclick="openModelManager()"><span>🧠</span><span>Local Models</span></button>
+  <button class="navbtn" onclick="openModelManager()"><span>🧠</span><span>Local Models</span><span id="dlBadge" class="mmbadge" style="display:none"></span></button>
   <button class="navbtn" onclick="switchView('ideas')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v5"/></svg><span>Skills</span></button>
   <button class="navbtn" onclick="showSettings()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Settings</span></button>
   <button class="navbtn" onclick="showSystemSettings()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5S3.5 15 3.5 8.8A4.6 4.6 0 0 1 12 6a4.6 4.6 0 0 1 8.5 2.8C20.5 15 12 20.5 12 20.5z"/></svg><span>ကိုယ့်စနစ်</span></button>
@@ -6474,6 +7093,14 @@ padding:8px;margin:7px 0;font-size:12.5px}
     <select id="litertBackend"><option value="cpu">CPU</option><option value="gpu">GPU</option></select>
     <label>LiteRT command template (လွတ်ထားရင် auto)</label>
     <input id="litertCmd" placeholder="litert-lm serve {model} --port {port} --backend {backend}">
+    <label>Download တစ်ပြိုင်တည်း (parallel files)</label>
+    <input id="dlConcurrency" type="number" min="1" max="8">
+    <label>ဖိုင်ကြီး segment အပိုင်း (1 = ပိတ်)</label>
+    <input id="dlSegments" type="number" min="1" max="8">
+    <label>Auto ပြန်ချိတ် အကြိမ် (0 = အကန့်အသတ်မရှိ)</label>
+    <input id="dlRetries" type="number" min="0">
+    <label>Bandwidth limit KB/s (0 = အကန့်အသတ်မရှိ)</label>
+    <input id="dlBandwidth" type="number" min="0">
     <button class="wide" onclick="saveLocalSettings()">Local setting သိမ်းမယ်</button>
     <label>Model scan folders (တစ်ကြောင်း တစ်ခု)</label>
     <textarea id="modelScanDirs" rows="3" placeholder="Downloads"></textarea>
@@ -7334,32 +7961,56 @@ async function loadLocal(){try{
     r=await post('/api/local-models/delete',{path:m.path,confirm_device:true});
    toast(r.error?'⚠ '+r.error:r.message);loadLocal()};
   acts.append(run,test,del);row.append(t,acts);box.appendChild(row)});
+ const DLST={queued:'Queue စောင့်နေတယ်',downloading:'ဆွဲနေတယ်',retrying:'ပြန်ချိတ်နေတယ်',verifying:'စစ်နေတယ်',paused:'Pause',done:'ပြီးပြီ ✓',error:'မှားနေတယ်',cancelled:'Cancel'};
+ if((d.downloads||[]).length){const h=document.createElement('p');
+  h.innerHTML='<b>⬇ Download queue</b> <span class="muted">background မှာ ဆက်ပြေးတယ်၊ browser ပိတ်လည်း မရပ်ဘူး</span>';
+  box.appendChild(h)}
  (d.downloads||[]).forEach(t=>{
-  if(t.state!=='downloading'&&t.state!=='error'&&!(t.state==='done'&&t.activate_prompt))return;
   const row=document.createElement('div');row.className='mmrow';
-  const pct=t.total?Math.min(100,Math.round(t.done/t.total*100)):0;
-  row.innerHTML='<span class="mmtx"><b>'+esc(t.filename)+'</b><small>'
-   +(t.state==='error'?esc(t.error):t.state==='done'?'Download ပြီးပြီ ✓ Activate လုပ်မလား?':fmtSize(t.done)+' / '+fmtSize(t.total)
-     +' · '+pct+'% · '+fmtSize(t.speed||0)+'/s')+'</small>'
-   +'<span class="mmbar"><i style="width:'+pct+'%"></i></span></span>';
-  if(t.state==='done'&&t.activate_prompt){const c=document.createElement('button');
-   c.textContent='Activate';c.onclick=async()=>{
-    const r=await post('/api/local-models/run',{path:t.path});
-    if(r.error)showEngineGuide(r.error,'gguf');
-    else{setModelForce('local');toast('Local model active ✓')}loadLocal()};
-   row.appendChild(c)}
-  if(t.state==='downloading'){const c=document.createElement('button');
-   c.textContent='Cancel';c.onclick=async()=>{
-    await post('/api/local-models/download/cancel',{id:t.id});loadLocal()};
-   row.appendChild(c)}
-  box.appendChild(row)});
+  const pct=t.percent!=null?t.percent:(t.total?Math.min(100,Math.round(t.done/t.total*100)):0);
+  const eta=t.eta?' · ကျန် ~'+(t.eta>90?Math.round(t.eta/60)+' မိနစ်':t.eta+'s'):'';
+  row.innerHTML='<span class="mmtx"><b>'+esc(t.filename)+'</b> <span class="mmbadge">'+esc(DLST[t.state]||t.state)+'</span><small>'
+   +fmtSize(t.done)+' / '+fmtSize(t.total)+' · '+pct+'%'
+   +(t.speed?' · '+fmtSize(t.speed)+'/s':'')+eta
+   +(t.attempts?' · ပြန်ချိတ် '+t.attempts+' ကြိမ်':'')
+   +(t.note?'<br>'+esc(t.note):'')+(t.error?'<br>⚠ '+esc(t.error):'')
+   +'</small><span class="mmbar"><i style="width:'+pct+'%"></i></span></span>';
+  const acts=document.createElement('span');acts.className='mmacts';
+  const btn=(label,fn)=>{const c=document.createElement('button');
+   c.textContent=label;c.onclick=fn;acts.appendChild(c);return c};
+  const ctl=async(action,extra)=>{const r=await post(
+   '/api/local-models/download/control',
+   Object.assign({id:t.id,action:action},extra||{}));
+   if(r.error)toast('⚠ '+r.error);loadLocal()};
+  if(t.state==='done'&&t.activate_prompt)btn('Activate',async()=>{
+   const r=await post('/api/local-models/run',{path:t.path});
+   if(r.error)showEngineGuide(r.error,'gguf');
+   else{setModelForce('local');toast('Local model active ✓')}loadLocal()});
+  if(['downloading','retrying','queued','verifying'].includes(t.state))
+   btn('Pause',()=>ctl('pause'));
+  if(['paused','error','cancelled'].includes(t.state))
+   btn(t.state==='paused'?'Resume':'Retry',()=>ctl('resume'));
+  if(['downloading','retrying','queued','paused'].includes(t.state)){
+   btn('↑',()=>ctl('priority',{delta:1}));
+   btn('↓',()=>ctl('priority',{delta:-1}));
+   btn('Cancel',()=>{const del=confirm(
+    'Cancel လုပ်မလား?\nOK = ရပြီးသား .part ပါ ဖျက်မယ်\nCancel = .part ထားပြီး နောက် ဆက်ဆွဲမယ်');
+    ctl('cancel',{delete_part:del})})}
+  if(['done','error','cancelled'].includes(t.state))
+   btn('ရှင်း',()=>ctl('clear'));
+  row.appendChild(acts);box.appendChild(row)});
  const ctx=document.getElementById('localCtx');if(ctx)ctx.value=d.ctx||4096;
  const th=document.getElementById('localThreads');if(th)th.value=d.threads||0;
  const be=document.getElementById('litertBackend');if(be)be.value=d.litert_backend||'cpu';
  const lc=document.getElementById('litertCmd');if(lc&&document.activeElement!==lc)lc.value=d.litert_cmd||'';
  clearTimeout(mmPoll);
- if((d.downloads||[]).some(t=>t.state==='downloading'))
+ if((d.downloads||[]).some(t=>['downloading','queued','retrying','verifying'].includes(t.state)))
   mmPoll=setTimeout(loadLocal,1500);
+ const ds=d.download_settings||{};
+ const setv=(id,v)=>{const el=document.getElementById(id);
+  if(el&&document.activeElement!==el)el.value=v};
+ setv('dlConcurrency',ds.concurrency||3);setv('dlSegments',ds.segments||4);
+ setv('dlRetries',ds.max_retries||0);setv('dlBandwidth',ds.bandwidth_kbps||0);
  }catch(e){}}
 async function loadStore(){const box=document.getElementById('storeModels');
  if(!box)return;box.innerHTML='<p class="muted">Store catalog ယူနေပါတယ်...</p>';
@@ -7372,6 +8023,16 @@ async function loadStore(){const box=document.getElementById('storeModels');
    +(d.bundled?' (app ထဲပါ စာရင်း)':'')+' — Download နှိပ်ရင် '
    +'models/ ထဲ ဆွဲချမယ် (progress/resume ပါ)။';
   box.appendChild(note);
+  const bar=document.createElement('div');
+  bar.innerHTML='<button class="wide" id="dlSelected">⬇ ရွေးထားတာတွေ အကုန် download (parallel)</button>';
+  box.appendChild(bar);
+  bar.querySelector('#dlSelected').onclick=async()=>{
+   const ids=[...box.querySelectorAll('.dlpick:checked')].map(x=>x.value);
+   if(!ids.length){toast('Package အရင် ရွေးပါ');return}
+   const r=await post('/api/local-models/download',{package_ids:ids});
+   toast(r.error?'⚠ '+r.error:'Queue ထဲ ထည့်ပြီ: '+(r.downloads||[]).length+' ခု'
+    +((r.errors||[]).length?' · '+r.errors.join('; '):''));
+   mmShow('installed')};
   (d.packages||[]).forEach(pkg=>{const man=pkg.manifest_data||pkg;
    const row=document.createElement('div');row.className='mmrow';
    const size=man.size_bytes||man.size||0;
@@ -7379,8 +8040,12 @@ async function loadStore(){const box=document.getElementById('storeModels');
     +'<span class="mmbadge">'+esc(pkg.category)+'</span><small>'
     +esc(pkg.description||'')+(size?' · '+fmtSize(size):'')
     +' · '+esc(pkg.license||'')+'</small></span>';
-   const b=document.createElement('button');
    const dl=man.download_url||pkg.download_url;
+   if(dl){const pick=document.createElement('input');
+    pick.type='checkbox';pick.className='dlpick';pick.value=pkg.id;
+    pick.style.cssText='width:20px;height:20px;flex:none';
+    row.prepend(pick)}
+   const b=document.createElement('button');
    b.textContent=dl?'Download':'Install command';
    b.onclick=async()=>{if(!dl){copyText(man.install_command||pkg.install_command||man.install||'');
      toast('Install command ကူးပြီးပြီ');return}
@@ -7406,7 +8071,11 @@ async function saveLocalSettings(){const d=await post('/api/local-models/setting
  local_ctx:+document.getElementById('localCtx').value||4096,
  local_threads:+document.getElementById('localThreads').value||0,
  litert_backend:document.getElementById('litertBackend').value,
- litert_cmd:document.getElementById('litertCmd').value});
+ litert_cmd:document.getElementById('litertCmd').value,
+ download_concurrency:+document.getElementById('dlConcurrency').value||3,
+ download_segments:+document.getElementById('dlSegments').value||4,
+ download_max_retries:+document.getElementById('dlRetries').value||0,
+ download_bandwidth_kbps:+document.getElementById('dlBandwidth').value||0});
  toast(d.error?'⚠ '+d.error:'Local model setting သိမ်းပြီးပြီ ✓')}
 async function installLitert(){if(!confirm('pip install litert-lm run မလား?\nဒီ platform အတွက် wheel မရှိရင် fail နိုင်ပါတယ်။'))return;
  toast('litert-lm တပ်နေပါတယ်...');
@@ -7758,6 +8427,16 @@ function applyConnectivity(d){connState=d||{online:true};
 window.addEventListener('online',()=>{refreshConnectivity();toast('Online ပြန်ရပြီ ✓')});
 window.addEventListener('offline',()=>applyConnectivity({online:false,offline:true}));
 setInterval(refreshConnectivity,20000);refreshConnectivity();
+let _dlWasActive=0;
+async function pollDownloads(){try{
+ const st=await(await fetch('/api/status')).json();
+ const d=st.downloads||{};const n=(d.active||0)+(d.queued||0);
+ const badge=document.getElementById('dlBadge');
+ if(badge){badge.style.display=n?'':'none';
+  badge.textContent='⬇ '+n+(d.speed?' · '+fmtSize(d.speed)+'/s':'')}
+ if(_dlWasActive>0&&n===0)toast('⬇ Download queue ပြီးပြီ ✓');
+ _dlWasActive=n}catch(e){}}
+setInterval(pollDownloads,4000);pollDownloads();
 /* heartbeat */
 let _online=true;
 setInterval(async()=>{
@@ -9139,6 +9818,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/status":
                 snap = main_task_snapshot()
                 self.send_json({**dict(STATUS),
+                                "downloads": downloads_summary(),
                                 "task_id": snap["id"],
                                 "task_state": snap["state"],
                                 "started": snap["started"]})
@@ -10000,6 +10680,53 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/offline/test":
                 self.send_json(offline_test())
             elif path == "/api/local-models/download":
+                pkg_ids = data.get("package_ids")
+                if isinstance(pkg_ids, list) and pkg_ids:
+                    catalog, _e, _c = fetch_store_catalog()
+                    cfg = load_config()
+                    curl = (os.environ.get("AGENT_STORE_CATALOG_URL")
+                            or cfg.get("store_catalog_url")
+                            or STORE_CATALOG_URL)
+                    wanted, results, errors = [], [], []
+                    for pid in pkg_ids[:20]:
+                        pkg = next((x for x in catalog.get("packages", [])
+                                    if x.get("id") == pid), None)
+                        if not pkg:
+                            errors.append(f"{pid}: package မတွေ့ပါ")
+                            continue
+                        detail = store_package_detail(pkg, curl)
+                        man = detail.get("manifest_data") or detail
+                        durl = man.get("download_url") or detail.get(
+                            "download_url") or ""
+                        if not durl:
+                            errors.append(
+                                f"{pid}: install command package ပါ")
+                            continue
+                        wanted.append((pid, durl, man.get("filename") or "",
+                                       man.get("sha256") or "",
+                                       int(man.get("size_bytes") or
+                                           man.get("size") or 0)))
+                    total_need = sum(w[4] for w in wanted)
+                    free = shutil.disk_usage(str(MODELS_DIR)).free \
+                        if MODELS_DIR.exists() else 0
+                    if total_need > free:
+                        self.send_json({"error":
+                            f"Disk နေရာ မလောက်ပါ (လွတ် "
+                            f"{free // 1048576} MB၊ ရွေးထားတာ အားလုံး "
+                            f"{total_need // 1048576} MB)။"})
+                        return
+                    for pid, durl, fname, sha, sz in wanted:
+                        task, err = start_model_download(
+                            durl, fname, sha, sz, pid)
+                        if err:
+                            errors.append(f"{pid}: {err}")
+                        else:
+                            results.append(public_download(task))
+                    self.send_json({"ok": bool(results),
+                                    "downloads": results,
+                                    "errors": errors,
+                                    "summary": downloads_summary()})
+                    return
                 url = str(data.get("url", "")).strip()
                 filename = str(data.get("filename", "")).strip()
                 sha = str(data.get("sha256", "")).strip()
@@ -10040,11 +10767,19 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": err}); return
                 self.send_json({"ok": True, "download":
                                 public_download(task)})
-            elif path == "/api/local-models/download/cancel":
-                task = DOWNLOAD_TASKS.get(str(data.get("id", "")))
-                if task:
-                    task["_cancel"].set()
-                self.send_json({"ok": True})
+            elif path in ("/api/local-models/download/cancel",
+                          "/api/local-models/download/control"):
+                action = str(data.get("action") or
+                             ("cancel" if path.endswith("/cancel")
+                              else ""))
+                task, err = download_control(
+                    data.get("id", ""), action,
+                    delete_part=bool(data.get("delete_part")),
+                    delta=int(data.get("delta") or 0))
+                self.send_json({"ok": not err, "error": err,
+                                "download": public_download(task)
+                                if task else None,
+                                "summary": downloads_summary()})
             elif path == "/api/local-models/import":
                 result, err = import_model(data.get("path", ""),
                                            data.get("mode",
@@ -10086,6 +10821,18 @@ class Handler(BaseHTTPRequestHandler):
                         cfg["litert_backend"] = data["litert_backend"]
                     if "litert_cmd" in data:
                         cfg["litert_cmd"] = str(data["litert_cmd"])[:500]
+                    if "download_concurrency" in data:
+                        cfg["download_concurrency"] = max(1, min(
+                            8, int(data["download_concurrency"] or 3)))
+                    if "download_segments" in data:
+                        cfg["download_segments"] = max(1, min(
+                            8, int(data["download_segments"] or 4)))
+                    if "download_max_retries" in data:
+                        cfg["download_max_retries"] = max(
+                            0, int(data["download_max_retries"] or 0))
+                    if "download_bandwidth_kbps" in data:
+                        cfg["download_bandwidth_kbps"] = max(
+                            0, int(data["download_bandwidth_kbps"] or 0))
                     save_config(cfg)
                 self.send_json({"ok": True})
             elif path == "/api/local-models/install-engine":
@@ -10372,6 +11119,10 @@ def main():
         print(f"ပြတ်သွားတဲ့ အလုပ် {interrupted} ခု ရှိပါတယ်။ "
               "Browser မှာ ဆက်လုပ်ဖို့ ရွေးနိုင်ပါတယ်။")
     start_scheduler()
+    _dl_resumed = load_download_journal()
+    if _dl_resumed:
+        print(f"Download {_dl_resumed} ခု ကျန်တဲ့နေရာက "
+              "အလိုအလျောက် ဆက်ဆွဲပါမယ်။")
     if args.use_local:
         ok, err, name = load_local_model()
         if ok:

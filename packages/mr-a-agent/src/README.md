@@ -1,4 +1,4 @@
-# Mr.A Agent v0.14.0 (agent-terminal)
+# Mr.A Agent v0.15.0 (agent-terminal)
 
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
@@ -433,3 +433,26 @@ Public product အတွက် foundation ပြန်ချထားတယ် �
   local prompt စမ်း), web tools offline ပိတ်, TTS browser fallback,
   TinyASR offline STT, PWA app-shell cache (API cache မလုပ်)။
 - Download resume (.part) + ပြီးရင် Activate prompt။
+
+## v0.15.0 Robust Download Manager
+
+- **Parallel queue**: တစ်ပြိုင်တည်း default ၃ ဖိုင် (1–8 ပြင်လို့ရ),
+  Store မှာ package အများကြီး ရွေးပြီး "အကုန် download" နှိပ်နိုင်တယ်။
+  တစ်ခုချင်း progress %/MB/speed/ETA + Pause/Resume/Cancel/Retry +
+  priority ↑↓။
+- **Auto ပြန်ချိတ်**: လိုင်းပြတ်/timeout/5xx ဆိုရင် exponential backoff
+  နဲ့ အလိုအလျောက် ပြန်ချိတ်ပြီး `.part` ရပြီးသား byte အတိအကျကနေ
+  Range resume လုပ်တယ် — အစက ပြန်မစပါ။ Retry အကြိမ်
+  အကန့်အသတ်မရှိ (default) / ကန့်သတ်လို့လည်း ရတယ်။
+- **Background**: server-side thread တွေမို့ browser ပိတ်/chat ပြောင်း
+  လည်း download ဆက်ပြေးတယ်။ `models/downloads.json` journal မှာ
+  သိမ်းထားလို့ server restart လုပ်ရင် မပြီးသေးတာတွေ disk ပေါ်က
+  byte အတိအကျကနေ အလိုအလျောက် ဆက်ဆွဲတယ်။ Termux wake-lock
+  download နေတုန်း အလိုအလျောက် ကိုင်ထားတယ်၊ Drawer badge +
+  ပြီးရင် notification/toast ပြတယ်။
+- **Segmented**: 8MB အထက် ဖိုင်ကြီးတွေကို Range ရရင် ၄ ပိုင်း
+  (1–8) ခွဲဆွဲပြီး merge + SHA256/header စစ်တယ်။ Segment တစ်ခုချင်း
+  resume ရတယ်၊ Range မရတဲ့ server ဆိုရင် single-stream fallback။
+- Server ဖိုင် ပြောင်းသွားရင် (ETag/size) အဲဒီဖိုင်တစ်ခုပဲ အစက
+  ပြန်ဆွဲပြီး note ပြတယ်။ Cancel မှာ `.part` ထားမယ်/ဖျက်မယ်
+  ရွေးနိုင်တယ်။ Bandwidth limit (KB/s) setting ပါတယ်။

@@ -8,7 +8,7 @@
       "license": "Proprietary (Mr.A project)",
       "manifest": "packages/mr-a-agent/manifest.json",
       "name": "Mr.A Agent",
-      "version": "0.14.0"
+      "version": "0.15.0"
     },
     {
       "category": "speech-to-text",
