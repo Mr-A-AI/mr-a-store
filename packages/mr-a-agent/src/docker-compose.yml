@@ -1,0 +1,14 @@
+services:
+  mr-a-agent:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"   # localhost only; do not publish publicly
+    environment:
+      MR_A_HOME: /data
+      # Set a strong code before any non-localhost exposure:
+      # MR_A_ACCESS_CODE: "change-me-strong-code"
+    volumes:
+      - mr-a-data:/data
+    restart: unless-stopped
+volumes:
+  mr-a-data:

@@ -1,4 +1,4 @@
-# Mr.A Agent v0.12.0 (agent-terminal)
+# Mr.A Agent v0.13.0 (agent-terminal)
 
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
@@ -358,7 +358,7 @@ User ပြတဲ့ compact chat design structure အတိုင်း ပြ�
 
 Settings > Local Model Manager (drawer > Local Models) မှာ tab ၃ ခု ရှိတယ်။
 
-- **Installed**: `models/` + device folder (`Mr.A AI Data Storage/Mr.A/Models`, Download) က `.gguf`/`.litertlm` တွေ scan ပြတယ်။ Activate / Test (tok/s) / Delete ရတယ်။ Device မူရင်းဖိုင်ကို အတည်ပြုချက်မပါဘဲ မဖျက်ပါ။
+- **Installed**: `models/` + generic suggested folders (Downloads/Documents/Models) + Settings scan folders က `.gguf`/`.litertlm` တွေ scan ပြတယ်။ Activate / Test (tok/s) / Delete ရတယ်။ Device မူရင်းဖိုင်ကို အတည်ပြုချက်မပါဘဲ မဖျက်ပါ။
 - **Store**: Mr.A Store catalog (`https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/catalog.json`) က model/package တွေ download လုပ်နိုင်တယ်။ Progress/speed/cancel/resume (Range)/SHA256 စစ်တာ ပါတယ်။ Offline ဆို သိမ်းထားတဲ့ catalog ပြမယ်။
 - **Import**: device path ကို Reference (နေရာမစား) သို့မဟုတ် Copy၊ file upload လည်း ရတယ်။ Header စစ်ပြီးမှ လက်ခံတယ်။
 
@@ -367,3 +367,35 @@ Format နှိုင်းယှဉ်:
 - **LiteRT-LM (.litertlm)**: Gemma ကို Android GPU မှာ ပိုမြန်နိုင်တယ်၊ catalog နည်းတယ်။ `pip install litert-lm` လိုပြီး Termux ARM wheel ရမရ မသေချာပါ — မရရင် GGUF သုံးပါ။ Backend cpu/gpu နဲ့ command template သတ်မှတ်နိုင်တယ်။
 
 ဖုန်းထဲမှာ `gemma-4-E2B-it.litertlm` / `gemma-4-E4B-it.litertlm` ရှိပြီးသားဆိုရင် Import > scan လုပ်ပြီး Reference ထည့်ပါ (ထပ် download မလိုပါ)။
+
+
+## v0.13.0 Portable product foundation
+
+Public product အတွက် foundation ပြန်ချထားတယ် — ဖုန်းတစ်လုံးတည်းအတွက်
+ပြင်ထားတဲ့ code မဟုတ်တော့ပါ။ Windows / macOS / Linux / Android
+(Termux, ဖုန်း brand အမျိုးမျိုး) / tablet / Docker မှာ run နိုင်တယ်။
+
+- **Platform layer**: OS/arch detect, OS-standard data/config/cache
+  folders (Windows `%APPDATA%`, macOS Library, Linux XDG, Termux
+  `~/.mr-a-agent`), shell ရွေးချယ် (PowerShell/cmd/bash/zsh/sh) +
+  brain ကို shell syntax လမ်းညွှန်, package manager hint
+  (pkg/winget/brew/apt...)။ Brand/app-specific path hardcode မရှိပါ —
+  model scan folder က Settings (`model_scan_dirs`) / `MR_A_MODEL_DIRS`
+  နဲ့ ကိုယ်တိုင် ထည့်ရတယ် (generic Downloads/Documents/Models ကို
+  ရှိရင် scan တယ်)။
+- **Data compatibility**: `config.json` က `agent.py` ဘေးမှာ ရှိပြီးသား
+  install (ဖုန်း) က portable mode အတိုင်း data မရွေ့ဘဲ ဆက်သုံးတယ်။
+  Install အသစ်က OS folder သုံးတယ်။ `MR_A_HOME` စတဲ့ env override ရှိတယ်။
+- **Engine adapters**: Cloud / Ollama / LM Studio / llama.cpp GGUF /
+  LiteRT-LM — detect/ready/install-guide/health ပုံစံတူ။
+- **Product**: config schema v2 + migration, structured `app.log`
+  (JSON, redacted) + error codes, မြန်မာ/English language switch,
+  accessibility (focus/reduced-motion/aria), backup export+import,
+  Store catalog update check, LICENSE placeholder +
+  THIRD_PARTY_NOTICES + PRIVACY (local-first)။
+- **Run everywhere**: `start.sh` / `start.bat` / `start.ps1` /
+  `Makefile` / `Dockerfile` + `docker-compose.yml` (localhost only),
+  `INSTALL.md` platform အလိုက်, `ARCHITECTURE.md`, CI matrix
+  (`.github/workflows/test.yml`: Windows/macOS/Linux × Python
+  3.10/3.12 compile+platform+selftest)။
+- စစ်ရန်: `python agent.py --platform` · `--health` · `--selftest`
