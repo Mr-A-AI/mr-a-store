@@ -10,7 +10,7 @@
     "command": "mkdir -p ~/agent-terminal && cd ~/agent-terminal && curl -L -o agent.py https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/packages/mr-a-agent/src/agent.py && python agent.py",
     "download": "https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/packages/mr-a-agent/src/agent.py",
     "note": "Browser: http://127.0.0.1:8765 ။ Config/key တွေ device ပေါ်မှာပဲ သိမ်းတယ်၊ repo ထဲ မပါဘူး။",
-    "sha256": "d3ac86d383370553bcb06ed27ed092fba076b70a2dd4fcf8626146e12bca243c",
+    "sha256": "54c4941cb24b0230fc88cb88ee1f97fefb8d8633a4daaf1932a8e5f1b5d52b29",
     "type": "external-download"
   },
   "license": "Proprietary (Mr.A project)",
@@ -21,13 +21,13 @@
     "windows",
     "macos"
   ],
-  "sha256": "48ced2954a15990147b77aa8d42848cc6b45ff52fee831939d5ac56f1b11aa42",
-  "size_bytes": 512540,
+  "sha256": "54c4941cb24b0230fc88cb88ee1f97fefb8d8633a4daaf1932a8e5f1b5d52b29",
+  "size_bytes": 525939,
   "source": {
     "path": "packages/mr-a-agent/src",
     "repo": "https://github.com/Mr-A-AI/mr-a-store"
   },
   "source_url": "https://github.com/Mr-A-AI/mr-a-store/tree/main/packages/mr-a-agent/src",
   "usage": "python agent.py",
-  "version": "0.13.1"
+  "version": "0.13.2"
 }

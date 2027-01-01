@@ -1,4 +1,4 @@
-# Mr.A Agent v0.13.1 (agent-terminal)
+# Mr.A Agent v0.13.2 (agent-terminal)
 
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
@@ -406,3 +406,15 @@ Public product အတွက် foundation ပြန်ချထားတယ် �
 - PIN lock ဖြစ်နေရင် Access code prompt မပေါ်တော့ဘူး၊ PIN overlay ပဲ
   ပေါ်တယ်။ Localhost (code မလို) မှာ stale access_code ကို ရှင်းတယ်။
 - Access code မှန်လည်း PIN lock ကို ကျော်လို့မရတော့ဘူး။
+
+## v0.13.2 Local model / Store fix
+- `.litertlm` validator က real magic `LITERTLM` + version (uint32 LE) +
+  header-end ကို စစ်တယ် — Gemma-4 E2B/E4B ကို ပျက်နေတယ်လို့ မပြောတော့ဘူး။
+  Magic မှား/ဖိုင်ပြတ်ရင် အကြောင်းရင်း အတိအကျ ပြတယ်။
+- Local Models က Settings category သီးသန့် **Local Models & Store**
+  ဖြစ်သွားပြီး Drawer က နှိပ်ရင် တန်းပွင့်တယ် (Installed/Store/Import)။
+- Store catalog fetch မရရင်တောင် app ထဲပါ package ၁၁ ခု စာရင်း +
+  Download ခလုတ်တွေ ပေါ်တယ် (download က internet လိုတယ်)။
+- Engine card အမြဲပေါ်တယ်: llama.cpp / LiteRT-LM ရှိ/မရှိ + တပ်တဲ့
+  ခလုတ် (အတည်ပြုပြီးမှ run)။ Activate မှာ engine မရှိရင် toast
+  သက်သက်မဟုတ်ဘဲ လမ်းညွှန် card ပြတယ်။

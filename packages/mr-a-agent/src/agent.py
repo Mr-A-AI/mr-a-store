@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Mr.A Agent v0.13.1 (agent-terminal)
+Mr.A Agent v0.13.2 (agent-terminal)
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
 Run:  python agent.py
@@ -29,6 +29,7 @@ import shlex
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -160,7 +161,7 @@ GOOGLE_TTS_URL = os.environ.get(
 BRAND = "Mr.A Agent"
 CONTEXT_FILES = {"SOUL.md": SOUL_PATH, "USER.md": USER_PATH,
                  "MEMORY.md": LONG_MEMORY_PATH, "memory.md": MEMORY_PATH}
-VERSION = "0.13.1"
+VERSION = "0.13.2"
 ERRORS_MAX = 200 * 1024
 MAX_STEPS = 12
 COMMAND_TIMEOUT = 60
@@ -4239,6 +4240,130 @@ STORE_CATALOG_URL = ("https://raw.githubusercontent.com/Mr-A-AI/"
 # models/ + MR_A_MODEL_DIRS/AGENT_MODEL_DIRS env + Settings
 # model_scan_dirs + generic suggested folders that exist.
 MODEL_EXTS = {".gguf": "gguf", ".litertlm": "litertlm"}
+# Bundled Store snapshot: Store tab + Download must work even when the
+# catalog fetch fails (offline / DNS / auth). Live catalog overrides it.
+BUNDLED_STORE_PACKAGES = json.loads(r'''[
+ {
+  "id": "mr-a-agent",
+  "name": "Mr.A Agent",
+  "category": "agent",
+  "description": "Terminal-first agent: User prompt > Brain > Terminal > Output > Brain > User။ Brain လဲလို့ရတယ်၊ မြန်မာအသံ TTS/STT၊ task resume၊ approval စနစ် ပါတယ်။",
+  "license": "Proprietary (Mr.A project)",
+  "version": "0.13.2",
+  "download_url": "https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/packages/mr-a-agent/src/agent.py",
+  "size_bytes": 512540,
+  "install_command": "mkdir -p ~/agent-terminal && cd ~/agent-terminal && curl -L -o agent.py https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/packages/mr-a-agent/src/agent.py && python agent.py"
+ },
+ {
+  "id": "tinyasr",
+  "name": "TinyASR (Telegram) — Burmese",
+  "category": "speech-to-text",
+  "description": "Offline မြန်မာအသံစာပြောင်း model pack ~34MB၊ RAM ~100MB။ CLI binary လည်း လိုတယ်။",
+  "license": "Apache-2.0",
+  "version": "my-pack",
+  "download_url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/my.tzf.gz",
+  "size_bytes": 35651584
+ },
+ {
+  "id": "edge-tts",
+  "name": "Edge TTS (Burmese voices)",
+  "category": "text-to-speech",
+  "description": "မြန်မာအသံ Nilar (မ) / Thiha (ကျား)၊ internet လိုတယ်။",
+  "license": "GPL-3.0 (edge-tts package)",
+  "version": "latest",
+  "install_command": "pip install edge-tts"
+ },
+ {
+  "id": "llama-cpp",
+  "name": "llama.cpp (local GGUF brain)",
+  "category": "local-model-runtime",
+  "description": "Local .gguf model run ဖို့ llama-server။ Model file ကို licence စစ်ပြီး သီးခြား download လုပ်ပါ။",
+  "license": "MIT",
+  "version": "termux-package",
+  "install_command": "pkg install llama-cpp -y"
+ },
+ {
+  "id": "termux-tools",
+  "name": "Termux coding tools",
+  "category": "coding-tools",
+  "description": "Coding အတွက် git၊ python၊ Termux:API၊ android-tools (adb)။",
+  "license": "Various open source (per package)",
+  "version": "termux-packages",
+  "install_command": "pkg update -y && pkg install git python termux-api android-tools -y"
+ },
+ {
+  "id": "gemma-3-1b-it-gguf",
+  "name": "Gemma 3 1B IT (GGUF Q4_K_M)",
+  "category": "local-model",
+  "description": "အပေါ့ဆုံး၊ အမြန်ဆုံး local brain။ Infinix မှာ စမ်းဖို့ အရင်ဆုံး သင့်တော်တယ်။ (~0.81GB)",
+  "license": "Gemma Terms of Use",
+  "version": "1b-it-q4_k_m",
+  "download_url": "https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf",
+  "filename": "google_gemma-3-1b-it-Q4_K_M.gguf",
+  "size_bytes": 806000000,
+  "format": "gguf"
+ },
+ {
+  "id": "qwen2.5-1.5b-instruct-gguf",
+  "name": "Qwen2.5 1.5B Instruct (GGUF Q4_K_M)",
+  "category": "local-model",
+  "description": "အကြံပြုထားတဲ့ balanced model။ မြန်မာစာ၊ coding၊ offline fallback သုံးမျိုးလုံး အဆင်ပြေတယ်။ (~1.12GB)",
+  "license": "Apache-2.0",
+  "version": "1.5b-instruct-q4_k_m",
+  "download_url": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+  "filename": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+  "size_bytes": 1120000000,
+  "format": "gguf"
+ },
+ {
+  "id": "qwen2.5-coder-1.5b-gguf",
+  "name": "Qwen2.5-Coder 1.5B Instruct (GGUF Q4_K_M)",
+  "category": "local-model",
+  "description": "Coding အတွက် သီးသန့်ကောင်းတဲ့ model။ Termux script/code အကူအညီအတွက်၊ မြန်မာစကားပြောတော့ Qwen Instruct ထက် အားနည်းနိုင်တယ်။ (~1.12GB)",
+  "license": "Apache-2.0",
+  "version": "1.5b-instruct-q4_k_m",
+  "download_url": "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+  "filename": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+  "size_bytes": 1117320768,
+  "format": "gguf"
+ },
+ {
+  "id": "llama-3.2-3b-instruct-gguf",
+  "name": "Llama 3.2 3B Instruct (GGUF Q4_K_M)",
+  "category": "local-model",
+  "description": "ပိုတော်ပေမဲ့ ဖုန်းအတွက် လေးပြီး နှေးနိုင်တယ်။ RAM/storage လုံလောက်မှ သုံးပါ။ (2.02GB)",
+  "license": "Llama 3.2 Community License",
+  "version": "3b-instruct-q4_k_m",
+  "download_url": "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+  "filename": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+  "size_bytes": 2020000000,
+  "format": "gguf"
+ },
+ {
+  "id": "gemma-4-e2b-it-litertlm",
+  "name": "Gemma 4 E2B IT (LiteRT-LM)",
+  "category": "local-model",
+  "description": "LiteRT-LM (.litertlm) model။ Android GPU မှာ မြန်နိုင်တယ်၊ litert-lm CLI လိုတယ်။ (~2.58GB)",
+  "license": "Gemma Terms of Use",
+  "version": "gemma-4-it",
+  "download_url": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+  "filename": "gemma-4-E2B-it.litertlm",
+  "size_bytes": 2580000000,
+  "format": "litertlm"
+ },
+ {
+  "id": "gemma-4-e4b-it-litertlm",
+  "name": "Gemma 4 E4B IT (LiteRT-LM)",
+  "category": "local-model",
+  "description": "LiteRT-LM (.litertlm) model။ Android GPU မှာ မြန်နိုင်တယ်၊ litert-lm CLI လိုတယ်။ (~3.49GB)",
+  "license": "Gemma Terms of Use",
+  "version": "gemma-4-it",
+  "download_url": "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
+  "filename": "gemma-4-E4B-it.litertlm",
+  "size_bytes": 3490000000,
+  "format": "litertlm"
+ }
+]''')
 DOWNLOAD_TASKS = {}   # id -> task dict (with _cancel Event, not serialized)
 LOCAL_PORT = 8080
 LOCAL_ENGINE = ""
@@ -4257,20 +4382,61 @@ def validate_model_file(path):
     if not p.is_file():
         return False, "Model ဖိုင် မတွေ့ပါ။", fmt
     try:
-        if p.stat().st_size < 1024:
+        size = p.stat().st_size
+        if size < 1024:
             return False, "Model ဖိုင် သေးလွန်းပါတယ် (ပျက်နေနိုင်တယ်)။", fmt
         with open(p, "rb") as f:
-            head = f.read(8)
+            head = f.read(32)
     except Exception:
         return False, "Model ဖိုင် ဖတ်မရပါ (permission စစ်ပါ)။", fmt
     if fmt == "gguf" and not head.startswith(b"GGUF"):
         return False, "GGUF header မမှန်ပါ (ဖိုင် ပျက်နေနိုင်တယ်)။", fmt
-    if fmt == "litertlm" and head[:2] not in (b"PK",) and \
-            b"TFL3" not in head and head[4:8] not in (b"TFL3",):
-        # .litertlm is a zip/flatbuffer container; accept PK or TFL3 marker,
-        # otherwise warn-reject clearly rather than faking a load.
-        return False, "LiteRT-LM header မမှန်ပါ (ဖိုင် ပျက်နေနိုင်တယ်)။", fmt
+    if fmt == "litertlm":
+        ok, err = _litertlm_header_check(head, size)
+        if not ok:
+            return False, err, fmt
     return True, "", fmt
+
+
+def _litertlm_header_check(head, size):
+    """Real .litertlm layout: magic b'LITERTLM' (0..7), major/minor/patch
+    uint32 LE (8..19), padding, header-end uint64 LE at 24.
+    Legacy PK/TFL3 containers still accepted. (ok, Burmese error)"""
+    if head[:8] == b"LITERTLM":
+        if len(head) < 32 or size < 32:
+            return False, ("LiteRT-LM ဖိုင် ပြတ်နေပါတယ် (header 32 bytes "
+                           "မပြည့်ပါ)။ ပြန် download လုပ်ပါ။")
+        major, minor, patch = struct.unpack("<III", head[8:20])
+        header_end = struct.unpack("<Q", head[24:32])[0]
+        if major < 1:
+            return False, (f"LiteRT-LM version မမှန်ပါ "
+                           f"({major}.{minor}.{patch})။ ဖိုင် ပျက်နေနိုင်တယ်။")
+        if header_end <= 32 or header_end > size:
+            return False, ("LiteRT-LM ဖိုင် ပြတ်နေပါတယ် (header-end "
+                           f"{header_end} > file size {size})။ "
+                           "download မပြည့်သေးတာ ဖြစ်နိုင်တယ်၊ "
+                           "ပြန် download လုပ်ပါ။")
+        return True, ""
+    if head[:2] == b"PK" or b"TFL3" in head:
+        return True, ""          # legacy container bundle
+    return False, ("LiteRT-LM magic မမှန်ပါ (LITERTLM မဟုတ်ပါ)။ "
+                   "ဖိုင် ပျက်နေတာ/အမျိုးအစား မှားနေတာ ဖြစ်နိုင်တယ်။")
+
+
+def model_file_info(path):
+    """Extra display info: LiteRT-LM format version when readable."""
+    p = Path(path)
+    if model_format(p.name) != "litertlm":
+        return {}
+    try:
+        with open(p, "rb") as f:
+            head = f.read(32)
+        if head[:8] == b"LITERTLM" and len(head) == 32:
+            major, minor, patch = struct.unpack("<III", head[8:20])
+            return {"format_version": f"{major}.{minor}.{patch}"}
+    except Exception:
+        pass
+    return {}
 
 
 def _registry_path():
@@ -4354,6 +4520,7 @@ def list_installed_models():
             "engine_ready": bool(shutil.which("llama-server"))
             if fmt == "gguf" else bool(shutil.which("litert-lm")),
             "active": bool(active) and str(p) == active,
+            **model_file_info(p),
             "running": bool(LOCAL_PROC and LOCAL_PROC.poll() is None
                             and LOCAL_MODEL == p.name),
         })
@@ -4421,12 +4588,18 @@ def fetch_store_catalog():
             except Exception:
                 pass
         log_error("store", f"catalog fetch failed: {type(e).__name__}")
-        return {"packages": []}, "Store catalog ယူမရပါ (internet စစ်ပါ)။", False
+        return ({"packages": [dict(x) for x in BUNDLED_STORE_PACKAGES],
+                 "bundled": True},
+                "Internet က catalog ယူမရလို့ app ထဲပါ Store "
+                "စာရင်းကို ပြထားပါတယ်။ Download က internet လိုပါတယ်။",
+                True)
 
 
 def store_package_detail(pkg, catalog_url=""):
     """Merge manifest (download_url/filename/size/sha) into catalog row."""
     out = dict(pkg)
+    if out.get("download_url") or out.get("install_command"):
+        return out
     manifest = pkg.get("manifest") or ""
     if manifest and not manifest.startswith("http"):
         base = catalog_url.rsplit("/", 1)[0] + "/" if "/" in catalog_url \
@@ -4544,9 +4717,14 @@ def _download_task_thread(task):
             if dest.suffix.lower() == ".gguf" and \
                     not head.startswith(b"GGUF"):
                 head_ok = False
+            if dest.suffix.lower() == ".litertlm":
+                with open(part, "rb") as f:
+                    head32 = f.read(32)
+                head_ok, _e = _litertlm_header_check(
+                    head32, part.stat().st_size)
             if not head_ok:
                 task.update({"state": "error",
-                             "error": "Download ပြီးပေမဲ့ GGUF header "
+                             "error": "Download ပြီးပေမဲ့ model header "
                                       "မမှန်ပါ။"})
                 DOWNLOAD.update({"state": "error", "error": task["error"]})
                 return
@@ -6084,6 +6262,8 @@ padding:8px;margin:7px 0;font-size:12.5px}
     <select id="stt_lang"><option value="my-MM">မြန်မာ</option><option value="en-US">English</option></select>
   </div>
   <div class="group" id="modelManager"><h3>Local Model Manager</h3>
+    <div id="engineCard"></div>
+    <div id="engineGuide"></div>
     <p class="muted">GGUF (llama.cpp, ရွေးစရာများ၊ CPU သေချာ) နဲ့ LiteRT-LM .litertlm (Gemma Android GPU မှာ ပိုမြန်နိုင်၊ catalog နည်း) နှစ်မျိုးလုံး ရတယ်။</p>
     <div class="mmtabs">
       <button data-mmtab="installed" class="on" onclick="mmShow('installed')">Installed</button>
@@ -6931,6 +7111,7 @@ async function loadLocal(){try{
  const d=await(await fetch('/api/local-models')).json();mmData=d;
  const box=document.getElementById('localModels');if(!box)return;
  box.innerHTML='';
+ renderEngineCard(d);
  const eng=document.createElement('p');eng.className='muted';
  eng.textContent='GGUF engine (llama.cpp): '+(d.llama_server?'✓ ရှိတယ်':'✕ မရှိသေး — Setup/Health မှာ တပ်နည်း ကြည့်ပါ')
   +' · LiteRT-LM: '+(d.litert_lm?'✓ ရှိတယ်':'✕ မရှိသေး — pip install litert-lm')
@@ -6945,6 +7126,7 @@ async function loadLocal(){try{
    +(m.active?' <span class="mmbadge on">active</span>':'')
    +'<small>'+fmtSize(m.size)+' · '+esc(m.engine)
    +(m.engine_ready?' ✓':' ✕ engine မရှိ')+' · '+esc(m.source)
+   +(m.format_version?' · LiteRT v'+esc(m.format_version):'')
    +'<br>'+esc(m.path)+'</small>';
   const acts=document.createElement('span');acts.className='mmacts';
   const run=document.createElement('button');
@@ -6952,11 +7134,13 @@ async function loadLocal(){try{
   run.onclick=async()=>{run.disabled=true;
    const r=m.running?await post('/api/local-models/stop',{})
     :await post('/api/local-models/run',{path:m.path});
-   toast(r.error?'⚠ '+r.error:(m.running?'ရပ်ပြီးပြီ':'Local model: '+m.name+' ('+(r.engine||'')+')'));
+   if(r.error)showEngineGuide(r.error,m.format);
+   else toast(m.running?'ရပ်ပြီးပြီ':'Local model: '+m.name+' ('+(r.engine||'')+')');
    if(!r.error&&!m.running)setModelForce('local');loadLocal()};
   const test=document.createElement('button');test.textContent='Test';
   test.onclick=async()=>{test.disabled=true;test.textContent='စမ်းနေ...';
    const r=await post('/api/local-models/test',{path:m.path});
+   if(r.error)showEngineGuide(r.error,m.format);
    add('agent',r.error?'⚠ '+r.error:'🧪 '+r.model+' ('+r.engine+')\n'
     +'Load '+r.load_seconds+'s · '+r.tok_per_sec+' tok/s · '+r.seconds+'s\n'+r.answer);
    loadLocal()};
@@ -6994,6 +7178,11 @@ async function loadStore(){const box=document.getElementById('storeModels');
   box.innerHTML='';
   if(d.error){const p=document.createElement('p');p.className='muted';
    p.textContent='⚠ '+d.error;box.appendChild(p)}
+  const note=document.createElement('p');note.className='muted';
+  note.textContent='Store package '+(d.packages||[]).length+' ခု'
+   +(d.bundled?' (app ထဲပါ စာရင်း)':'')+' — Download နှိပ်ရင် '
+   +'models/ ထဲ ဆွဲချမယ် (progress/resume ပါ)။';
+  box.appendChild(note);
   (d.packages||[]).forEach(pkg=>{const man=pkg.manifest_data||pkg;
    const row=document.createElement('div');row.className='mmrow';
    const size=man.size_bytes||man.size||0;
@@ -7004,7 +7193,7 @@ async function loadStore(){const box=document.getElementById('storeModels');
    const b=document.createElement('button');
    const dl=man.download_url||pkg.download_url;
    b.textContent=dl?'Download':'Install command';
-   b.onclick=async()=>{if(!dl){copyText(man.install_command||man.install||'');
+   b.onclick=async()=>{if(!dl){copyText(man.install_command||pkg.install_command||man.install||'');
      toast('Install command ကူးပြီးပြီ');return}
     b.disabled=true;b.textContent='ဆွဲနေပြီ...';
     const r=await post('/api/local-models/download',{package_id:pkg.id});
@@ -7034,9 +7223,39 @@ async function installLitert(){if(!confirm('pip install litert-lm run မလာ�
  toast('litert-lm တပ်နေပါတယ်...');
  const d=await post('/api/local-models/install-litert',{confirm:true});
  add('agent',(d.ok?'✓ ':'⚠ ')+(d.message||''));loadLocal()}
-function openModelManager(){showSettings();setTimeout(()=>{mmShow('installed');
- const el=document.getElementById('modelManager');
- if(el)el.scrollIntoView({behavior:'smooth'})},300)}
+function openModelManager(tab){showSettings();
+ setTimeout(()=>{if(typeof showSetCat==='function')showSetCat('models');
+  mmShow(tab||'installed');
+  const el=document.getElementById('modelManager');
+  if(el)el.scrollIntoView({behavior:'smooth'})},120)}
+function showEngineGuide(msg,fmt){openModelManager('installed');
+ const box=document.getElementById('engineGuide');if(!box)return;
+ box.innerHTML='<div class="mmrow" style="border:1px solid var(--accent);'
+  +'border-radius:10px;padding:10px"><span class="mmtx"><b>⚠ Engine လိုပါတယ်</b>'
+  +'<small>'+esc(msg)+'</small></span></div>';
+ toast('⚠ '+msg)}
+async function installEngine(eng,cmd){if(!confirm(cmd+'\n\nrun မလား?'))return;
+ toast(eng+' တပ်နေပါတယ်... (ကြာနိုင်တယ်)');
+ const d=await post('/api/local-models/install-engine',
+  {engine:eng,confirm:true});
+ add('agent',(d.ok?'✓ ':'⚠ ')+(d.message||'')
+  +(d.output?'\n'+d.output.slice(-600):''));
+ loadLocal()}
+function renderEngineCard(d){const box=document.getElementById('engineCard');
+ if(!box)return;box.innerHTML='';
+ [['llama-cpp','llama.cpp (GGUF)',d.llama_server],
+  ['litert-lm','LiteRT-LM (.litertlm)',d.litert_lm]].forEach(([id,name,ready])=>{
+  const e=(d.engines||[]).find(x=>x.id===id)||{};
+  const row=document.createElement('div');row.className='mmrow';
+  row.innerHTML='<span class="mmtx"><b>'+esc(name)+'</b> '
+   +'<span class="mmbadge'+(ready?' on':'')+'">'
+   +(ready?'✓ ရှိတယ်':'✕ မရှိသေး')+'</span><small>'
+   +(ready?'Activate လုပ်ပြီး သုံးနိုင်ပြီ':esc(e.install||''))+'</small></span>';
+  if(!ready){const b=document.createElement('button');
+   b.textContent='တပ်မယ်';
+   b.onclick=()=>installEngine(id,e.install||id);
+   row.appendChild(b)}
+  box.appendChild(row)})}
 async function uploadModelFile(input){const f=input.files[0];if(!f)return;
  toast('Upload လုပ်နေပါတယ်: '+f.name);
  try{const r=await fetch('/api/local-models/upload?name='+encodeURIComponent(f.name),
@@ -7533,7 +7752,8 @@ const SET_CATS=[
  ['voice','🔊','အသံ (Voice)','မြန်မာအသံ TTS + TinyASR offline STT'],
  ['memory','📝','မှတ်ဉာဏ် & Identity','memory.md၊ SOUL/USER/MEMORY'],
  ['auto','⏰','Automation','အချိန်ဇယား၊ proactive၊ MCP၊ boot'],
- ['system','🩺','System & Health','အခြေအနေ၊ repair၊ error၊ local model'],
+ ['models','🧠','Local Models & Store','Installed · Store download · Import · engine'],
+ ['system','🩺','System & Health','အခြေအနေ၊ repair၊ error'],
  ['security','🔒','လုံခြုံရေး','PIN၊ ခွင့်ပြုချက်၊ backup'],
  ['look','🎨','အသွင်အပြင်','အလင်း/အမှောင်၊ notification'],
  ['about','ℹ','About','Mr.A Agent အကြောင်း']];
@@ -7544,7 +7764,7 @@ const GROUP_CAT={'အသွင်အပြင်':'look','Brain':'brain',
  'Light Brain + Routing':'brain','⏱ Quota + Cache + Local fallback':'brain',
  '🔒 PIN လုံခြုံရေး':'security','MCP servers':'auto',
  '📱 ဖုန်းပေါ်မှာ အမြဲရှိ':'auto','🔊 မြန်မာအသံ (TTS)':'voice',
- 'Local Model Manager':'system','Backup':'security',
+ 'Local Model Manager':'models','Backup':'security',
  'ကိုယ့်စနစ်':'system'};
 let _setCat=null;
 function buildSettingsCats(){
@@ -7913,7 +8133,8 @@ async function loadCfg11(){try{
      +'</small></span>';
     b.onclick=async()=>{closePops();
      const r=await post('/api/local-models/run',{path:m.path});
-     if(r.error)toast('⚠ '+r.error);else setModelForce('local')};
+     if(r.error)showEngineGuide(r.error,m.format);
+     else setModelForce('local')};
     mp.appendChild(b)});applyModelUI()}catch(e){}}
  }catch(e){}}
 function renderTokenPop(u){const box=$('tokenPopBody');if(!box||!u)return;
@@ -8809,7 +9030,8 @@ class Handler(BaseHTTPRequestHandler):
                                                "coding-tools", "agent"):
                         pkgs.append(store_package_detail(pkg, curl))
                 self.send_json({"packages": pkgs, "error": err,
-                                "cached": cached, "catalog_url": curl})
+                                "cached": cached, "catalog_url": curl,
+                                "bundled": bool(catalog.get("bundled"))})
             elif path == "/api/update-check":
                 self.send_json(check_for_update())
             elif path == "/api/platform":
@@ -9611,6 +9833,46 @@ class Handler(BaseHTTPRequestHandler):
                         cfg["litert_cmd"] = str(data["litert_cmd"])[:500]
                     save_config(cfg)
                 self.send_json({"ok": True})
+            elif path == "/api/local-models/install-engine":
+                eng = str(data.get("engine", ""))
+                cmds = {
+                    "litert-lm": [sys.executable, "-m", "pip", "install",
+                                  "litert-lm"],
+                    "llama-cpp": (["pkg", "install", "llama-cpp", "-y"]
+                                  if PLATFORM["kind"] == "termux" else
+                                  ["brew", "install", "llama.cpp"]
+                                  if PLATFORM["kind"] == "macos" else
+                                  ["winget", "install", "ggml.llamacpp"]
+                                  if PLATFORM["kind"] == "windows"
+                                  else None),
+                }
+                cmd = cmds.get(eng)
+                if not cmd:
+                    self.send_json({"ok": False, "message":
+                        "ဒီ platform အတွက် လမ်းညွှန်: "
+                        + install_hint(eng or "llama-cpp")})
+                    return
+                if not data.get("confirm"):
+                    self.send_json({"error": "အတည်ပြုချက် လိုပါတယ်။",
+                                    "command": " ".join(cmd)})
+                    return
+                try:
+                    r = subprocess.run(cmd, capture_output=True,
+                                       text=True, timeout=900)
+                    exe = "llama-server" if eng == "llama-cpp" \
+                        else "litert-lm"
+                    ok = r.returncode == 0 and bool(shutil.which(exe))
+                    self.send_json({"ok": ok, "message":
+                        (eng + " တပ်ပြီးပြီ ✓") if ok else
+                        (eng + " တပ်မရပါ။ လမ်းညွှန်: "
+                         + install_hint(eng)
+                         + (" (Termux ARM wheel မရှိနိုင်ပါ၊ GGUF "
+                            "သုံးပါ)" if eng == "litert-lm" else "")),
+                        "output": (r.stdout + r.stderr)[-1500:]})
+                except Exception as e:
+                    self.send_json({"ok": False, "message":
+                        f"တပ်မရပါ ({type(e).__name__})။ "
+                        + install_hint(eng)})
             elif path == "/api/local-models/install-litert":
                 if not data.get("confirm"):
                     self.send_json({"error": "အတည်ပြုချက် လိုပါတယ်။",
