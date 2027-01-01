@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Mr.A Agent v0.13.0 (agent-terminal)
+Mr.A Agent v0.13.1 (agent-terminal)
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
 Run:  python agent.py
@@ -160,7 +160,7 @@ GOOGLE_TTS_URL = os.environ.get(
 BRAND = "Mr.A Agent"
 CONTEXT_FILES = {"SOUL.md": SOUL_PATH, "USER.md": USER_PATH,
                  "MEMORY.md": LONG_MEMORY_PATH, "memory.md": MEMORY_PATH}
-VERSION = "0.13.0"
+VERSION = "0.13.1"
 ERRORS_MAX = 200 * 1024
 MAX_STEPS = 12
 COMMAND_TIMEOUT = 60
@@ -6272,8 +6272,18 @@ window.fetch=async(url,opts={})=>{
   if(sess)h.set('X-Session',sess);
   return _fetch(url,{...opts,headers:h})};
  let r=await send();
- if(r.status===401){const code=prompt('Access code ထည့်ပါ');
-  if(code){localStorage.setItem('access_code',code);r=await send()}}
+ if(r.status===401){
+  let reason='';try{reason=(await r.clone().json()).reason||''}catch(e){}
+  if(reason==='locked_pin'){
+   const ov=document.getElementById('pinOverlay');
+   if(ov){ov.style.display='flex';const i=document.getElementById('pinInput');if(i)i.focus()}
+  }else if(reason==='access_code'&&!window._codePrompting){
+   window._codePrompting=true;
+   try{const code=prompt('Access code ထည့်ပါ');
+    if(code){localStorage.setItem('access_code',code);r=await send();
+     if(r.status===401)localStorage.removeItem('access_code')}}
+   finally{window._codePrompting=false}
+  }}
  return r};
 const chat=document.getElementById('chat');
 const input=document.getElementById('input');
@@ -7162,6 +7172,7 @@ try{const t=localStorage.getItem('active_tab');
  else switchView('chat')}catch(e){switchView('chat')}
 async function checkPin(){
  try{const st=await(await fetch('/api/pin/status')).json();
+  if(st.access_code_required===false)localStorage.removeItem('access_code');
   if(st.locked||(st.app_lock&&!st.session_ok)){
    document.getElementById('pinOverlay').style.display='flex';
    document.getElementById('pinInput').focus();return false}
@@ -8547,18 +8558,38 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
-    def authorized(self, exempt_app_lock=False):
-        code_ok = bool(ACCESS_CODE) and \
-            self.headers.get("X-Access-Code") == ACCESS_CODE
+    def auth_reason(self, exempt_app_lock=False):
+        """None if authorized, else 'access_code' or 'locked_pin'.
+        Access code is checked first so PIN state is not leaked to
+        unauthenticated LAN clients; a correct access code never
+        bypasses the PIN app lock."""
+        if ACCESS_CODE and self.headers.get("X-Access-Code") != ACCESS_CODE:
+            return "access_code"
         state = pin_state()
         if state["app_lock"] and not exempt_app_lock:
             token = self.headers.get("X-Session") or ""
             seen = PIN_SESSIONS.get(token, 0)
             if seen and time.time() - seen < 1800:
                 PIN_SESSIONS[token] = time.time()
-                return True
-            return code_ok
-        return not ACCESS_CODE or code_ok
+                return None
+            return "locked_pin"
+        return None
+
+    def authorized(self, exempt_app_lock=False):
+        return self.auth_reason(exempt_app_lock) is None
+
+    def send_unauthorized(self, reason):
+        self.send_response(401)
+        body = json.dumps(
+            {"error": ("PIN နဲ့ ဖွင့်ပါ" if reason == "locked_pin"
+                       else "Access code လိုပါတယ်"),
+             "locked": reason == "locked_pin",
+             "reason": reason}, ensure_ascii=False).encode("utf-8")
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Auth-Reason", reason)
+        self.end_headers()
+        self.wfile.write(body)
 
     def send_sse(self, obj):
         self.wfile.write(("data: " + json.dumps(obj, ensure_ascii=False)
@@ -8621,12 +8652,14 @@ class Handler(BaseHTTPRequestHandler):
             state["session_ok"] = bool(
                 PIN_SESSIONS.get(token)
                 and time.time() - PIN_SESSIONS[token] < 1800)
+            state["access_code_required"] = bool(ACCESS_CODE)
             self.send_json(state)
             return
-        if path.startswith("/api/") and not self.authorized():
-            self.send_json({"error": "PIN / access code လိုပါတယ်",
-                            "locked": True}, 401)
-            return
+        if path.startswith("/api/"):
+            reason = self.auth_reason()
+            if reason:
+                self.send_unauthorized(reason)
+                return
         try:
             if path == "/":
                 self.send_bytes(PAGE.encode("utf-8"),
@@ -8919,9 +8952,10 @@ class Handler(BaseHTTPRequestHandler):
         global TASK_APPROVED, LOCAL_PROC, LOCAL_MODEL, TASK_CMD_COUNTS
         parsed = urllib.parse.urlparse(self.path)
         path, qs = parsed.path, urllib.parse.parse_qs(parsed.query)
-        if not self.authorized(exempt_app_lock=(path == "/api/pin/unlock")):
-            self.send_json({"error": "PIN / access code လိုပါတယ်",
-                            "locked": True}, 401)
+        reason = self.auth_reason(
+            exempt_app_lock=(path == "/api/pin/unlock"))
+        if reason:
+            self.send_unauthorized(reason)
             return
         # Upload is a raw body, not JSON.
         if path == "/api/backup/import":

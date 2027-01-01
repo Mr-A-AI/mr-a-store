@@ -1,4 +1,4 @@
-# Mr.A Agent v0.13.0 (agent-terminal)
+# Mr.A Agent v0.13.1 (agent-terminal)
 
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
@@ -399,3 +399,10 @@ Public product အတွက် foundation ပြန်ချထားတယ် �
   (`.github/workflows/test.yml`: Windows/macOS/Linux × Python
   3.10/3.12 compile+platform+selftest)။
 - စစ်ရန်: `python agent.py --platform` · `--health` · `--selftest`
+
+## v0.13.1 Access code / PIN prompt fix
+- 401 ကို reason ခွဲတယ်: `access_code` (LAN code လို) နဲ့ `locked_pin`
+  (PIN app lock) — JSON `reason` + `X-Auth-Reason` header။
+- PIN lock ဖြစ်နေရင် Access code prompt မပေါ်တော့ဘူး၊ PIN overlay ပဲ
+  ပေါ်တယ်။ Localhost (code မလို) မှာ stale access_code ကို ရှင်းတယ်။
+- Access code မှန်လည်း PIN lock ကို ကျော်လို့မရတော့ဘူး။
