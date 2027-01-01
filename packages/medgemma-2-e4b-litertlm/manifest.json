@@ -1,0 +1,30 @@
+{
+  "id": "medgemma-2-e4b-litertlm",
+  "name": "MedGemma 2 E4B (LiteRT-LM)",
+  "category": "medical",
+  "role": "medical",
+  "description": "RAM 4-5GB၊ 12GB+ device အကြံပြု။ တိုက်ရိုက် clinical ဆုံးဖြတ်ချက်အတွက် မဟုတ်ပါ။",
+  "description_mm": "RAM 4-5GB၊ 12GB+ device အကြံပြု။ တိုက်ရိုက် clinical ဆုံးဖြတ်ချက်အတွက် မဟုတ်ပါ။",
+  "download_url": "https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm/resolve/main/medgemma-2-e4b-it.litertlm",
+  "filename": "medgemma-2-e4b-it.litertlm",
+  "format": "litertlm",
+  "size_bytes": 4690000000,
+  "size_label": "~4.69GB",
+  "license": "HAI-DEF Terms of Use (gated)",
+  "gated": true,
+  "terms_url": "https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm",
+  "source_url": "https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm",
+  "version": "litert-lm",
+  "ram_note_mm": "RAM 4-5GB၊ 12GB+ device အကြံပြု။ တိုက်ရိုက် clinical ဆုံးဖြတ်ချက်အတွက် မဟုတ်ပါ။",
+  "platforms": [
+    "android-termux",
+    "linux",
+    "desktop"
+  ],
+  "install": {
+    "type": "external-download",
+    "download": "https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm/resolve/main/medgemma-2-e4b-it.litertlm",
+    "note": "Git 100MB limit ကြောင့် upstream HF က download လုပ်ပါ။ Gated ဆိုရင် terms လက်ခံပြီး HF token ကို Agent Settings မှာပဲ ထည့်ပါ၊ chat မှာ မပို့ပါနဲ့။"
+  },
+  "usage": "Embedding ဆိုရင် Docs RAG/Decision Lab၊ MedGemma ဆိုရင် medical brain (disclaimer ပါ)။"
+}

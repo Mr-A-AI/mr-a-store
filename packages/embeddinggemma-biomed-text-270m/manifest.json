@@ -1,0 +1,30 @@
+{
+  "id": "embeddinggemma-biomed-text-270m",
+  "name": "EmbeddingGemma BioMed Text 270M",
+  "category": "embedding",
+  "role": "embedding",
+  "description": "768d MRL 512/256။ Filename pattern — source page စစ်ပါ။",
+  "description_mm": "768d MRL 512/256။ Filename pattern — source page စစ်ပါ။",
+  "download_url": "https://huggingface.co/litert-community/embeddinggemma-biomed-text-270m-litert-lm/resolve/main/embeddinggemma-biomed-text-270m.litertlm",
+  "filename": "embeddinggemma-biomed-text-270m.litertlm",
+  "format": "litertlm",
+  "size_bytes": 164300000,
+  "size_label": "~164MB",
+  "license": "HAI-DEF Terms of Use (gated)",
+  "gated": true,
+  "terms_url": "https://huggingface.co/litert-community/embeddinggemma-biomed-text-270m-litert-lm",
+  "source_url": "https://huggingface.co/litert-community/embeddinggemma-biomed-text-270m-litert-lm",
+  "version": "litert-lm",
+  "ram_note_mm": "768d MRL 512/256။ Filename pattern — source page စစ်ပါ။",
+  "platforms": [
+    "android-termux",
+    "linux",
+    "desktop"
+  ],
+  "install": {
+    "type": "external-download",
+    "download": "https://huggingface.co/litert-community/embeddinggemma-biomed-text-270m-litert-lm/resolve/main/embeddinggemma-biomed-text-270m.litertlm",
+    "note": "Git 100MB limit ကြောင့် upstream HF က download လုပ်ပါ။ Gated ဆိုရင် terms လက်ခံပြီး HF token ကို Agent Settings မှာပဲ ထည့်ပါ၊ chat မှာ မပို့ပါနဲ့။"
+  },
+  "usage": "Embedding ဆိုရင် Docs RAG/Decision Lab၊ MedGemma ဆိုရင် medical brain (disclaimer ပါ)။"
+}

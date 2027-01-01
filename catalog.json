@@ -8,7 +8,7 @@
       "license": "Proprietary (Mr.A project)",
       "manifest": "packages/mr-a-agent/manifest.json",
       "name": "Mr.A Agent",
-      "version": "0.15.1"
+      "version": "0.16.0"
     },
     {
       "category": "speech-to-text",
@@ -99,6 +99,61 @@
       "manifest": "packages/gemma-4-e4b-it-litertlm/manifest.json",
       "name": "Gemma 4 E4B IT (LiteRT-LM)",
       "version": "gemma-4-it"
+    },
+    {
+      "id": "medgemma-2-e4b-litertlm",
+      "name": "MedGemma 2 E4B (LiteRT-LM)",
+      "category": "medical",
+      "role": "medical",
+      "description": "RAM 4-5GB၊ 12GB+ device အကြံပြု။ တိုက်ရိုက် clinical ဆုံးဖြတ်ချက်အတွက် မဟုတ်ပါ။",
+      "license": "HAI-DEF Terms of Use (gated)",
+      "gated": true,
+      "manifest": "packages/medgemma-2-e4b-litertlm/manifest.json",
+      "version": "litert-lm"
+    },
+    {
+      "id": "embeddinggemma-biomed-text-270m",
+      "name": "EmbeddingGemma BioMed Text 270M",
+      "category": "embedding",
+      "role": "embedding",
+      "description": "768d MRL 512/256။ Filename pattern — source page စစ်ပါ။",
+      "license": "HAI-DEF Terms of Use (gated)",
+      "gated": true,
+      "manifest": "packages/embeddinggemma-biomed-text-270m/manifest.json",
+      "version": "litert-lm"
+    },
+    {
+      "id": "embeddinggemma-2-text-270m",
+      "name": "EmbeddingGemma-2 Text 270M",
+      "category": "embedding",
+      "role": "embedding",
+      "description": "Filename pattern — source page စစ်ပါ။",
+      "license": "Gemma Terms of Use",
+      "gated": false,
+      "manifest": "packages/embeddinggemma-2-text-270m/manifest.json",
+      "version": "litert-lm"
+    },
+    {
+      "id": "embeddinggemma-2-text-vision-440m",
+      "name": "EmbeddingGemma-2 Text+Vision 440M",
+      "category": "embedding",
+      "role": "embedding",
+      "description": "စာသား+ပုံ multimodal embedding။",
+      "license": "Gemma Terms of Use",
+      "gated": false,
+      "manifest": "packages/embeddinggemma-2-text-vision-440m/manifest.json",
+      "version": "litert-lm"
+    },
+    {
+      "id": "embeddinggemma-2-740m",
+      "name": "EmbeddingGemma-2 740M",
+      "category": "embedding",
+      "role": "embedding",
+      "description": "Filename pattern — source page စစ်ပါ။",
+      "license": "Gemma Terms of Use",
+      "gated": false,
+      "manifest": "packages/embeddinggemma-2-740m/manifest.json",
+      "version": "litert-lm"
     }
   ],
   "store": "Mr.A Store",

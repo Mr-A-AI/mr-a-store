@@ -161,7 +161,7 @@ GOOGLE_TTS_URL = os.environ.get(
 BRAND = "Mr.A Agent"
 CONTEXT_FILES = {"SOUL.md": SOUL_PATH, "USER.md": USER_PATH,
                  "MEMORY.md": LONG_MEMORY_PATH, "memory.md": MEMORY_PATH}
-VERSION = "0.15.1"
+VERSION = "0.16.0"
 ERRORS_MAX = 200 * 1024
 MAX_STEPS = 12
 COMMAND_TIMEOUT = 60
@@ -423,6 +423,8 @@ def default_config():
             "Mr-A-AI/mr-a-store/main/catalog.json",
             "local_model_path": "", "local_model_name": "",
             "local_engine": "", "local_ctx": 4096, "local_threads": 0,
+            "embedding_model_path": "", "medical_model_path": "",
+            "hf_token": "", "embed_url": "", "docs_dirs": [],
             "litert_backend": "cpu", "litert_cmd": "",
             "schema_version": CONFIG_SCHEMA_VERSION,
             "language": os.environ.get("MR_A_LANG", "my"),
@@ -2121,6 +2123,15 @@ def run_tool(tool, args, cfg=None):
                 else "⚠ အဲဒီ goal မတွေ့ပါ။")
     if tool == "web_search":
         return web_search(args.get("query", ""))
+    if tool == "docs_search":
+        log_activity("tool", "docs_search")
+        return docs_search_text(args.get("query", ""),
+                                args.get("k", 5))
+    if tool == "decision_make":
+        log_activity("tool", "decision_make")
+        return json.dumps(decision_make(
+            args.get("text", ""), args.get("schema", "choice"),
+            args.get("labels")), ensure_ascii=False)
     if tool == "mcp_list":
         return mcp_list_text(cfg)
     if tool == "mcp_call":
@@ -2537,6 +2548,9 @@ def system_prompt(cfg=None, query=""):
         '{"type":"tool","tool":"goal_add","title":"<goal>"}\n'
         '{"type":"tool","tool":"goal_done","title":"<goal>"}\n'
         '{"type":"tool","tool":"web_search","query":"<words>"}\n'
+        '{"type":"tool","tool":"docs_search","query":"<words>"}\n'
+        '{"type":"tool","tool":"decision_make","text":"<input>",'
+        '"schema":"boolean|choice|score","labels":["a","b"]}\n'
         '{"type":"tool","tool":"mcp_list"}\n'
         '{"type":"tool","tool":"mcp_call","server":"<name>",'
         '"name":"<tool>","arguments":{}}\n'
@@ -4423,7 +4437,7 @@ BUNDLED_STORE_PACKAGES = json.loads(r'''[
   "category": "agent",
   "description": "Terminal-first agent: User prompt > Brain > Terminal > Output > Brain > User။ Brain လဲလို့ရတယ်၊ မြန်မာအသံ TTS/STT၊ task resume၊ approval စနစ် ပါတယ်။",
   "license": "Proprietary (Mr.A project)",
-  "version": "0.13.2",
+  "version": "0.16.0",
   "download_url": "https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/packages/mr-a-agent/src/agent.py",
   "size_bytes": 512540,
   "install_command": "mkdir -p ~/agent-terminal && cd ~/agent-terminal && curl -L -o agent.py https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/packages/mr-a-agent/src/agent.py && python agent.py"
@@ -4536,11 +4550,109 @@ BUNDLED_STORE_PACKAGES = json.loads(r'''[
   "filename": "gemma-4-E4B-it.litertlm",
   "size_bytes": 3490000000,
   "format": "litertlm"
+ },
+ {
+   "id": "medgemma-2-e4b-litertlm",
+   "name": "MedGemma 2 E4B (LiteRT-LM)",
+   "category": "medical",
+   "role": "medical",
+   "description": "ဆေးပညာ/ဇီဝဆေးပညာ model။ RAM 4-5GB၊ 12GB+ device အကြံပြု။ တိုက်ရိုက် clinical ဆုံးဖြတ်ချက်အတွက် မဟုတ်ပါ။ (~4.69GB)",
+   "license": "HAI-DEF Terms of Use (gated)",
+   "version": "medgemma-2-e4b-it",
+   "download_url": "https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm/resolve/main/medgemma-2-e4b-it.litertlm",
+   "filename": "medgemma-2-e4b-it.litertlm",
+   "size_bytes": 4690000000,
+   "format": "litertlm",
+   "gated": true,
+   "terms_url": "https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm",
+   "ram_note_mm": "RAM 4-5GB လိုတယ်။ 12GB+ RAM device မှ အကြံပြုတယ်။"
+ }
+,
+ {
+   "id": "embeddinggemma-biomed-text-270m",
+   "name": "EmbeddingGemma BioMed Text 270M",
+   "category": "embedding",
+   "role": "embedding",
+   "description": "ဇီဝဆေးပညာ စာသား embedding 768d (MRL 512/256)၊ semantic search/RAG အတွက်။ Chat brain မဟုတ်ပါ။ (~164.3MB)",
+   "license": "HAI-DEF Terms of Use (gated)",
+   "version": "270m",
+   "download_url": "https://huggingface.co/litert-community/embeddinggemma-biomed-text-270m-litert-lm/resolve/main/embeddinggemma-biomed-text-270m.litertlm",
+   "filename": "embeddinggemma-biomed-text-270m.litertlm",
+   "size_bytes": 164300000,
+   "format": "litertlm",
+   "gated": true,
+   "filename_note": "Filename pattern အတိုင်းပါ — မရရင် source page က file နာမည် စစ်ပါ။",
+   "terms_url": "https://huggingface.co/litert-community/embeddinggemma-biomed-text-270m-litert-lm",
+   "ram_note_mm": "RAM နည်းနည်းပဲ လိုတယ်။"
+ }
+,
+ {
+   "id": "embeddinggemma-2-text-270m",
+   "name": "EmbeddingGemma-2 Text 270M",
+   "category": "embedding",
+   "role": "embedding",
+   "description": "စာသား embedding model၊ offline docs search/RAG/Decision Lab အတွက်။ Chat brain မဟုတ်ပါ။ (~165MB)",
+   "license": "Gemma Terms of Use",
+   "version": "270m",
+   "download_url": "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/main/embeddinggemma-2-text-270m.litertlm",
+   "filename": "embeddinggemma-2-text-270m.litertlm",
+   "size_bytes": 165000000,
+   "format": "litertlm",
+   "filename_note": "Filename pattern အတိုင်းပါ — မရရင် source page က file နာမည် စစ်ပါ။",
+   "terms_url": "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm",
+   "ram_note_mm": "RAM နည်းနည်းပဲ လိုတယ်။"
+ }
+,
+ {
+   "id": "embeddinggemma-2-text-vision-440m",
+   "name": "EmbeddingGemma-2 Text+Vision 440M",
+   "category": "embedding",
+   "role": "embedding",
+   "description": "စာသား+ပုံ multimodal embedding၊ ပုံ/စာသား နှိုင်းယှဉ်ရှာဖွေဖို့။ Chat brain မဟုတ်ပါ။ (~388MB)",
+   "license": "Gemma Terms of Use",
+   "version": "440m",
+   "download_url": "https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm/resolve/main/embeddinggemma-2-text-vision-440m.litertlm",
+   "filename": "embeddinggemma-2-text-vision-440m.litertlm",
+   "size_bytes": 388000000,
+   "format": "litertlm",
+   "terms_url": "https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm",
+   "ram_note_mm": "RAM ~1GB ခန့်။"
+ }
+,
+ {
+   "id": "embeddinggemma-2-740m",
+   "name": "EmbeddingGemma-2 740M",
+   "category": "embedding",
+   "role": "embedding",
+   "description": "ပိုကြီးတဲ့ multimodal embedding၊ accuracy ပိုကောင်းနိုင်။ Chat brain မဟုတ်ပါ။ (~485MB)",
+   "license": "Gemma Terms of Use",
+   "version": "740m",
+   "download_url": "https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm",
+   "filename": "embeddinggemma-2-740m.litertlm",
+   "size_bytes": 485000000,
+   "format": "litertlm",
+   "filename_note": "Filename pattern အတိုင်းပါ — မရရင် source page က file နာမည် စစ်ပါ။",
+   "terms_url": "https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm",
+   "ram_note_mm": "RAM ~1.5GB ခန့်။"
  }
 ]''')
 DOWNLOAD_TASKS = {}   # id -> task dict (with _cancel Event, not serialized)
 LOCAL_PORT = 8080
 LOCAL_ENGINE = ""
+
+
+def model_role(name, category=""):
+    n = (str(name) + " " + str(category)).lower()
+    if "embedding" in n or category == "embedding":
+        return "embedding"
+    if "medgemma" in n or category == "medical":
+        return "medical"
+    return "chat"
+
+
+MEDICAL_DISCLAIMER = ("⚠ ဆေးပညာအချက်အလက်အတွက် ရင်းမြစ် citation နဲ့ပဲ "
+    "ဖြေပါ။ ဒါက တိုက်ရိုက် clinical ဆုံးဖြတ်ချက်/ကုသမှု အကြံပြုချက် "
+    "မဟုတ်ပါ — ကျွမ်းကျင်သူနဲ့ တိုင်ပင်ပါ။")
 
 
 def model_format(name):
@@ -4691,6 +4803,7 @@ def list_installed_models():
             "name": p.name, "path": str(p), "format": fmt,
             "size": p.stat().st_size, "source": source,
             "engine": "llama.cpp" if fmt == "gguf" else "LiteRT-LM",
+            "role": model_role(p.name),
             "engine_ready": bool(shutil.which("llama-server"))
             if fmt == "gguf" else bool(shutil.which("litert-lm")),
             "active": bool(active) and str(p) == active,
@@ -4734,6 +4847,12 @@ def local_models_info():
                 "suggested_dirs": [str(d) for d in suggested_model_dirs()],
                 "model_scan_dirs": cfg.get("model_scan_dirs") or [],
                 "connectivity": connectivity_status(),
+                "roles": {"chat": cfg.get("local_model_path") or "",
+                          "embedding": cfg.get("embedding_model_path") or "",
+                          "medical": cfg.get("medical_model_path") or "",
+                          "hf_token_set": bool(cfg.get("hf_token")),
+                          "embed_url": cfg.get("embed_url") or ""},
+                "medical_disclaimer": MEDICAL_DISCLAIMER,
                 "offline_readiness": offline_readiness(cfg)}
 
 
@@ -4778,6 +4897,8 @@ def fetch_store_catalog():
 def store_package_detail(pkg, catalog_url=""):
     """Merge manifest (download_url/filename/size/sha) into catalog row."""
     out = dict(pkg)
+    out["role"] = pkg.get("role") or model_role(
+        pkg.get("filename") or pkg.get("name", ""), pkg.get("category", ""))
     if out.get("download_url") or out.get("install_command"):
         return out
     manifest = pkg.get("manifest") or ""
@@ -4797,6 +4918,222 @@ def store_package_detail(pkg, catalog_url=""):
                 out["manifest_data"] = man
         except Exception:
             out["manifest_error"] = True
+    return out
+
+
+
+# ---- Offline Docs RAG + Decision Lab (v0.16.0) -----------------------
+# Embedding adapter: external embed_url (llama.cpp /v1/embeddings or
+# MediaPipe/LiteRT bridge) when configured; TF-IDF keyword fallback so
+# RAG + Decision work today without any embedding engine. Burmese text
+# tokenizes as syllable-ish chunks + character bigrams (accuracy note:
+# embedding model improves Burmese semantic match when available).
+def _tok(text):
+    text = str(text).lower()
+    words = re.findall(r"[a-z0-9]+|[\u1000-\u109f]+", text)
+    out = []
+    for w in words:
+        out.append(w)
+        if len(w) > 3 and re.match(r"^[\u1000-\u109f]+$", w):
+            out += [w[i:i+2] for i in range(len(w)-1)]
+    return out
+
+
+def _tfidf_vectors(docs_tokens):
+    import math as _m
+    df = {}
+    for toks in docs_tokens:
+        for t in set(toks):
+            df[t] = df.get(t, 0) + 1
+    n = max(1, len(docs_tokens))
+    vecs = []
+    for toks in docs_tokens:
+        tf = {}
+        for t in toks:
+            tf[t] = tf.get(t, 0) + 1
+        vecs.append({t: (1 + _m.log(c)) * _m.log(1 + n / df[t])
+                     for t, c in tf.items()})
+    return vecs, df, n
+
+
+def _cosine(a, b):
+    if isinstance(a, list) and isinstance(b, list):
+        import math as _m
+        dot = sum(x*y for x, y in zip(a, b))
+        na = _m.sqrt(sum(x*x for x in a)); nb = _m.sqrt(sum(y*y for y in b))
+        return dot / (na * nb) if na and nb else 0.0
+    import math as _m
+    dot = sum(v * b.get(k, 0) for k, v in a.items())
+    na = _m.sqrt(sum(v*v for v in a.values()))
+    nb = _m.sqrt(sum(v*v for v in b.values()))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+def embed_texts(texts, cfg=None):
+    """Vectors via configured embedding endpoint, else None (TF-IDF)."""
+    cfg = cfg or load_config()
+    url = (os.environ.get("MR_A_EMBED_URL") or cfg.get("embed_url")
+           or "").strip()
+    if not url:
+        return None
+    try:
+        body = json.dumps({"input": list(texts)}).encode()
+        req = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json",
+            "User-Agent": "MrAAgent/" + VERSION})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode())
+        rows = sorted(data.get("data") or [],
+                      key=lambda r: r.get("index", 0))
+        vecs = [r.get("embedding") for r in rows]
+        return vecs if len(vecs) == len(texts) and all(vecs) else None
+    except Exception as e:
+        log_error("embed", type(e).__name__)
+        return None
+
+
+def _extract_text(path):
+    p = Path(path)
+    if p.suffix.lower() in (".txt", ".md", ".markdown", ".csv", ".json"):
+        return p.read_text(encoding="utf-8", errors="ignore")
+    if p.suffix.lower() == ".pdf":
+        raw = p.read_bytes()
+        parts = []
+        for m in re.finditer(rb"stream\r?\n(.*?)endstream", raw, re.S):
+            try:
+                import zlib as _z
+                dec = _z.decompress(m.group(1))
+            except Exception:
+                continue
+            for t in re.findall(rb"\((?:[^()\\]|\\.)*\)\s*Tj", dec):
+                parts.append(t[1:t.rfind(b")")].decode(
+                    "utf-8", "ignore").replace("\\(", "(")
+                    .replace("\\)", ")"))
+        return "\n".join(parts)
+    return ""
+
+
+def _docs_index_path():
+    return DATA_DIR / "docs-index.json"
+
+
+def index_docs(dirs=None):
+    cfg = load_config()
+    roots = [WORKSPACE / "docs"]
+    for d in (dirs or cfg.get("docs_dirs") or []):
+        roots.append(Path(str(d)).expanduser())
+    chunks = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for p in sorted(root.rglob("*")):
+            if not p.is_file() or p.suffix.lower() not in (
+                    ".txt", ".md", ".markdown", ".pdf", ".csv"):
+                continue
+            if is_secret_path(str(p)):
+                continue
+            try:
+                text = _extract_text(p)
+            except Exception:
+                continue
+            for i in range(0, max(1, len(text)), 900):
+                piece = text[i:i+1100].strip()
+                if piece:
+                    chunks.append({"file": str(p), "chunk": len(chunks),
+                                   "text": piece})
+    vecs = embed_texts([c["text"] for c in chunks], cfg) if chunks else None
+    if vecs:
+        for c, v in zip(chunks, vecs):
+            c["vector"] = v
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _docs_index_path().write_text(json.dumps(
+        {"chunks": chunks, "engine": "embedding" if vecs else "tfidf",
+         "indexed_at": int(time.time())}, ensure_ascii=False),
+        encoding="utf-8")
+    return {"ok": True, "chunks": len(chunks),
+            "engine": "embedding" if vecs else "tfidf",
+            "note": "Embedding engine မရှိရင် TF-IDF keyword search သုံးတယ်။"}
+
+
+def search_docs(query, k=5):
+    try:
+        data = json.loads(_docs_index_path().read_text(encoding="utf-8"))
+        chunks = data.get("chunks") or []
+    except Exception:
+        chunks = []
+    if not chunks:
+        return {"results": [], "engine": "none",
+                "note": "Docs index မရှိသေးပါ။ အရင် Index လုပ်ပါ။"}
+    qv = embed_texts([query]) if chunks[0].get("vector") else None
+    if qv:
+        scored = [(_cosine(qv[0], c["vector"]), c) for c in chunks]
+        engine = "embedding"
+    else:
+        toks = [_tok(c["text"]) for c in chunks]
+        vecs, df, n = _tfidf_vectors(toks + [_tok(query)])
+        scored = [(_cosine(vecs[-1], v), c)
+                  for v, c in zip(vecs[:-1], chunks)]
+        engine = "tfidf"
+    scored.sort(key=lambda x: -x[0])
+    return {"engine": engine, "results": [
+        {"file": c["file"], "chunk": c["chunk"],
+         "score": round(float(sc), 4), "text": c["text"][:600]}
+        for sc, c in scored[:max(1, min(20, int(k)))] if sc > 0]}
+
+
+def docs_search_text(query, k=5):
+    r = search_docs(query, k)
+    if not r["results"]:
+        return "⚠ Docs ထဲမှာ မတွေ့ပါ။ " + r.get("note", "")
+    lines = [f"[{i+1}] {x['file']} (chunk {x['chunk']}, "
+             f"score {x['score']})\n{x['text']}"
+             for i, x in enumerate(r["results"])]
+    out = "\n\n".join(lines)
+    if re.search(r"med|biosafety|ဆေး|ရောဂါ|clinical|cdc|nih",
+                 str(query), re.I):
+        out += "\n\n" + MEDICAL_DISCLAIMER
+    return out
+
+
+def decision_make(text, schema="choice", labels=None):
+    """Fast structured decision via prototype similarity (no long gen)."""
+    text = str(text or "")
+    labels = [str(x) for x in (labels or []) if str(x).strip()]
+    if schema == "boolean":
+        labels = ["yes ဟုတ်တယ် true correct", "no မဟုတ်ဘူး false incorrect"]
+        names = ["yes", "no"]
+    elif schema == "score":
+        labels = labels or ["excellent ကောင်းတယ် best quality",
+                            "poor ဆိုးတယ် bad quality"]
+        names = labels
+    else:
+        schema = "choice"
+        names = labels
+    if not names:
+        return {"error": "Labels လိုပါတယ်။"}
+    vecs = embed_texts([text] + labels)
+    if vecs:
+        sims = [_cosine(vecs[0], v) for v in vecs[1:]]
+        engine = "embedding"
+    else:
+        toks = [_tok(text)] + [_tok(x) for x in labels]
+        tv, _, _ = _tfidf_vectors(toks)
+        sims = [_cosine(tv[0], v) for v in tv[1:]]
+        engine = "tfidf"
+    best = max(range(len(sims)), key=lambda i: sims[i])
+    total = sum(max(0.0, x) for x in sims) or 1.0
+    conf = round(max(0.0, sims[best]) / total, 3)
+    out = {"schema": schema, "engine": engine, "confidence": conf,
+           "scores": {names[i]: round(float(sims[i]), 4)
+                      for i in range(len(names))}}
+    if schema == "boolean":
+        out["decision"] = bool(best == 0 and sims[0] > 0)
+    elif schema == "score":
+        hi, lo = sims[0], sims[-1]
+        out["decision"] = int(round(100 * max(0.0, hi) /
+                                    (max(0.0, hi) + max(0.0, lo) or 1)))
+    else:
+        out["decision"] = names[best]
     return out
 
 
@@ -5816,6 +6153,9 @@ def _litert_command(model_path, cfg):
 
 
 def load_local_model(name=""):
+    if name and model_role(Path(str(name)).name) == "embedding":
+        return False, ("Embedding model က chat brain မဟုတ်ပါ။ "
+                       "Docs RAG / Decision Lab မှာ သုံးပါ။"), ""
     """Activate model by path or name (GGUF/LiteRT-LM). (ok,error,name)"""
     global LOCAL_PROC, LOCAL_MODEL, LOCAL_ENGINE
     MODELS_DIR.mkdir(exist_ok=True)
@@ -7259,12 +7599,33 @@ padding:8px;margin:7px 0;font-size:12.5px}
       <button data-mmtab="installed" class="on" onclick="mmShow('installed')">Installed</button>
       <button data-mmtab="store" onclick="mmShow('store')">Store</button>
       <button data-mmtab="import" onclick="mmShow('import')">Import</button>
+      <button data-mmtab="docs" onclick="mmShow('docs')">Docs RAG</button>
+      <button data-mmtab="decision" onclick="mmShow('decision')">Decision</button>
     </div>
     <div id="mm-installed"><div id="localModels"><p class="muted">စစ်နေပါတယ်...</p></div></div>
     <div id="mm-store" style="display:none"><div id="storeModels"></div>
       <label>URL ကနေ တိုက်ရိုက် download (.gguf/.litertlm)</label>
       <input id="modelUrl" placeholder="https://.../model.gguf">
       <button class="wide" onclick="downloadModel()">Download လုပ်မယ်</button></div>
+    <div id="mm-docs" style="display:none">
+      <p class="muted">Offline docs search: workspace/docs ထဲ txt/md/pdf ထည့်ပြီး Index လုပ်ပါ။ Embedding model/engine ရှိရင် semantic, မရှိရင် TF-IDF keyword fallback အလုပ်လုပ်တယ်။ မြန်မာစာ accuracy က embedding နဲ့ ပိုကောင်းနိုင်တယ်။</p>
+      <button class="wide" onclick="docsIndex()">Docs Index လုပ်မယ်</button>
+      <label>ရှာမယ့်စာ</label><input id="docsQuery" placeholder="ဥပမာ biosafety manual">
+      <button class="wide" onclick="docsSearch()">ရှာမယ်</button>
+      <div id="docsResults"></div>
+      <label>HF token (gated model အတွက်၊ optional — chat မှာ မပို့ပါနဲ့)</label>
+      <input id="hfToken" type="password" placeholder="hf_... (သိမ်းပြီးရင် ပြန်မပြပါ)">
+      <button class="wide" onclick="saveHfToken()">HF token သိမ်းမယ်</button>
+      <p class="muted">⚠ MedGemma: တိုက်ရိုက် clinical ဆုံးဖြတ်ချက်အတွက် မဟုတ်ပါ။ ရင်းမြစ် citation နဲ့ပဲ သုံးပါ။</p>
+    </div>
+    <div id="mm-decision" style="display:none">
+      <p class="muted">Decision Lab: ရှည်ရှည်မဖြေဘဲ Boolean / Choice / Score မြန်မြန် ဆုံးဖြတ်မယ်။</p>
+      <label>Input</label><input id="decText" placeholder="အကဲဖြတ်မယ့်စာ">
+      <label>Schema</label><select id="decSchema"><option value="boolean">Boolean</option><option value="choice">Choice</option><option value="score">Score</option></select>
+      <label>Labels (comma ခွဲ၊ Choice အတွက်)</label><input id="decLabels" placeholder="support, billing, technical">
+      <button class="wide" onclick="runDecision()">ဆုံးဖြတ်မယ်</button>
+      <div id="decResult"></div>
+    </div>
     <div id="mm-import" style="display:none">
       <button class="wide" onclick="scanDeviceModels()">Device folder တွေ scan လုပ်မယ်</button>
       <p class="muted">Downloads/Documents/Models နဲ့ Settings မှာ ထည့်ထားတဲ့ folder တွေကို စစ်မယ်။ Reference ဆိုရင် နေရာမစားဘဲ မူရင်းဖိုင်ကိုပဲ သုံးမယ်။</p>
@@ -8235,7 +8596,7 @@ async function loadStore(){const box=document.getElementById('storeModels');
      :'<br>⚠ '+esc(ex.note||'နာမည်တူ ဖိုင် ရှိတယ်')+' · '+esc(ex.path||'')):'';
    row.innerHTML='<span class="mmtx"><b>'+esc(pkg.name)+'</b> '
     +'<span class="mmbadge">'+esc(pkg.category)+'</span>'
-    +(ex&&ex.status==='existing'?' <span class="mmbadge on">✓ ရှိပြီးသား</span>':'')
+    +(pkg.role?' <span class="mmbadge">'+esc(pkg.role)+'</span>':'')+(pkg.gated||man.gated?' <span class="mmbadge">🔒 gated — terms လက်ခံပြီး HF token လိုနိုင်</span>':'')+(ex&&ex.status==='existing'?' <span class="mmbadge on">✓ ရှိပြီးသား</span>':'')
     +'<small>'+esc(pkg.description||'')+(size?' · '+fmtSize(size):'')
     +' · '+esc(pkg.license||'')+exNote+'</small></span>';
    const dl=man.download_url||pkg.download_url;
@@ -8295,6 +8656,10 @@ async function importModel(mode){const path=document.getElementById('modelPath')
 async function scanDeviceModels(){toast('Device folder တွေ scan လုပ်နေပါတယ်...');
  await loadLocal();mmShow('installed');
  toast('တွေ့တဲ့ model '+(mmData?mmData.models.length:0)+' ခု')}
+async function docsIndex(){toast('Index လုပ်နေပါတယ်...');const d=await post('/api/docs/index',{});toast('Index ပြီးပြီ: '+d.chunks+' chunks ('+d.engine+')')}
+async function docsSearch(){const q=document.getElementById('docsQuery').value;const d=await post('/api/docs/search',{query:q,k:5});const box=document.getElementById('docsResults');box.innerHTML='';(d.results||[]).forEach((r,i)=>{const p=document.createElement('p');p.className='muted';p.textContent='['+(i+1)+'] '+r.file+' chunk '+r.chunk+' score '+r.score+' — '+r.text;box.appendChild(p)});if(!(d.results||[]).length)box.innerHTML='<p class="muted">မတွေ့ပါ။ အရင် Index လုပ်ပါ။</p>'}
+async function saveHfToken(){const t=document.getElementById('hfToken').value.trim();if(!t)return;await post('/api/local-models/roles',{hf_token:t});document.getElementById('hfToken').value='';toast('HF token သိမ်းပြီ ✓ (ပြန်မပြပါ)')}
+async function runDecision(){const labels=document.getElementById('decLabels').value.split(',').map(x=>x.trim()).filter(Boolean);const d=await post('/api/decision',{text:document.getElementById('decText').value,schema:document.getElementById('decSchema').value,labels:labels});document.getElementById('decResult').innerHTML='<p><b>'+esc(JSON.stringify(d.decision))+'</b> · confidence '+esc(d.confidence)+' · '+esc(d.engine)+'</p><p class="muted">'+esc(JSON.stringify(d.scores||{}))+'</p>'}
 async function saveLocalSettings(){const d=await post('/api/local-models/settings',{
  local_ctx:+document.getElementById('localCtx').value||4096,
  local_threads:+document.getElementById('localThreads').value||0,
@@ -10169,6 +10534,14 @@ class Handler(BaseHTTPRequestHandler):
                                 "exists": memory_exists()})
             elif path == "/api/local-models":
                 self.send_json(local_models_info())
+            elif path == "/api/docs/status":
+                try:
+                    _d = json.loads(_docs_index_path().read_text(
+                        encoding="utf-8"))
+                    self.send_json({"chunks": len(_d.get("chunks") or []),
+                                    "engine": _d.get("engine", "tfidf")})
+                except Exception:
+                    self.send_json({"chunks": 0, "engine": "none"})
             elif path == "/api/connectivity":
                 self.send_json({**connectivity_status(
                     force=(qs.get("force") or [""])[0] == "1"),
@@ -10181,7 +10554,8 @@ class Handler(BaseHTTPRequestHandler):
                         or STORE_CATALOG_URL)
                 pkgs = []
                 for pkg in catalog.get("packages", []):
-                    if pkg.get("category") in ("local-model",
+                    if pkg.get("category") in ("local-model", "medical",
+                                               "embedding",
                                                "speech-to-text",
                                                "text-to-speech",
                                                "local-model-runtime",
@@ -11031,6 +11405,29 @@ class Handler(BaseHTTPRequestHandler):
                 if err:
                     self.send_json({"error": err}); return
                 self.send_json({"ok": True, **result})
+            elif path == "/api/docs/index":
+                self.send_json(index_docs(data.get("dirs")))
+            elif path == "/api/docs/search":
+                self.send_json(search_docs(data.get("query", ""),
+                                           data.get("k", 5)))
+            elif path == "/api/decision":
+                self.send_json(decision_make(
+                    data.get("text", ""), data.get("schema", "choice"),
+                    data.get("labels")))
+            elif path == "/api/local-models/roles":
+                with LOCK:
+                    cfg = load_config()
+                    for key in ("embedding_model_path",
+                                "medical_model_path", "embed_url"):
+                        if key in data:
+                            cfg[key] = str(data[key] or "")[:500]
+                    if data.get("hf_token"):
+                        cfg["hf_token"] = str(data["hf_token"]).strip()
+                    if data.get("clear_hf_token"):
+                        cfg["hf_token"] = ""
+                    save_config(cfg)
+                self.send_json({"ok": True,
+                                "hf_token_set": bool(cfg.get("hf_token"))})
             elif path == "/api/local-models/delete":
                 ok, msg = delete_model(data.get("path", ""),
                                        bool(data.get("confirm_device")))

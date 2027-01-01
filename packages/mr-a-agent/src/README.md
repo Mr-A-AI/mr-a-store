@@ -1,4 +1,4 @@
-# Mr.A Agent v0.15.1 (agent-terminal)
+# Mr.A Agent v0.16.0 (agent-terminal)
 
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
@@ -469,3 +469,7 @@ with a summary, the queue API rejects duplicates with a reason, partial
 .part files resume instead of restarting, and same-filename
 size/sha conflicts warn and ask first. Scanned Gemma .litertlm files
 match their Store packages.
+
+## v0.16.0 AI Edge model family
+
+MedGemma 2 E4B (medical, gated HAI-DEF, RAM 4-5GB) + EmbeddingGemma BioMed/2 (embedding, RAG/Decision) Store packages with gated badge, terms link, HF token secure field (never in chat). Model roles: chat / embedding / medical separate — embedding is not a chat brain. Offline Docs RAG (workspace/docs txt/md/pdf, chunk, embedding adapter via embed_url, TF-IDF fallback, citations) + Decision Lab (Boolean/Choice/Score prototype similarity). Medical disclaimer + sources required. Termux litert-lm/MediaPipe availability uncertain; TF-IDF fallback works today.

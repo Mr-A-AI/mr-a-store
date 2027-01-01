@@ -1,0 +1,30 @@
+{
+  "id": "embeddinggemma-2-text-vision-440m",
+  "name": "EmbeddingGemma-2 Text+Vision 440M",
+  "category": "embedding",
+  "role": "embedding",
+  "description": "စာသား+ပုံ multimodal embedding။",
+  "description_mm": "စာသား+ပုံ multimodal embedding။",
+  "download_url": "https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm/resolve/main/embeddinggemma-2-text-vision-440m.litertlm",
+  "filename": "embeddinggemma-2-text-vision-440m.litertlm",
+  "format": "litertlm",
+  "size_bytes": 388000000,
+  "size_label": "~388MB",
+  "license": "Gemma Terms of Use",
+  "gated": false,
+  "terms_url": "https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm",
+  "source_url": "https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm",
+  "version": "litert-lm",
+  "ram_note_mm": "စာသား+ပုံ multimodal embedding။",
+  "platforms": [
+    "android-termux",
+    "linux",
+    "desktop"
+  ],
+  "install": {
+    "type": "external-download",
+    "download": "https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm/resolve/main/embeddinggemma-2-text-vision-440m.litertlm",
+    "note": "Git 100MB limit ကြောင့် upstream HF က download လုပ်ပါ။ Gated ဆိုရင် terms လက်ခံပြီး HF token ကို Agent Settings မှာပဲ ထည့်ပါ၊ chat မှာ မပို့ပါနဲ့။"
+  },
+  "usage": "Embedding ဆိုရင် Docs RAG/Decision Lab၊ MedGemma ဆိုရင် medical brain (disclaimer ပါ)။"
+}
