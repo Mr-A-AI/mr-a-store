@@ -1,4 +1,4 @@
-# Mr.A Agent v0.13.2 (agent-terminal)
+# Mr.A Agent v0.14.0 (agent-terminal)
 
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
@@ -418,3 +418,18 @@ Public product အတွက် foundation ပြန်ချထားတယ် �
 - Engine card အမြဲပေါ်တယ်: llama.cpp / LiteRT-LM ရှိ/မရှိ + တပ်တဲ့
   ခလုတ် (အတည်ပြုပြီးမှ run)။ Activate မှာ engine မရှိရင် toast
   သက်သက်မဟုတ်ဘဲ လမ်းညွှန် card ပြတယ်။
+
+## v0.14.0 True Offline Mode
+
+- Offline detection (browser events + server probe), 📴 Offline pill/banner,
+  composer မှာ `Local • Offline`, token 0။
+- Offline / cloud quota / network error ဆိုရင် active local GGUF/LiteRT-LM
+  model ကို အလိုအလျောက် ဆက်သုံးတယ် (journal note, ပြီးထားတဲ့ အဆင့်
+  ထပ်မ run)။ Cloud ကို offline မှာ လုံးဝ မခေါ်ပါ။
+- Local model မရှိသေးရင် setup card: internet တစ်ခါဖွင့်ပြီး
+  Local Models > Store > Qwen2.5 1.5B GGUF (~1.12GB) download,
+  llama-cpp တပ်, Activate + Test။ ပြီးရင် offline အမြဲ ရပါတယ်။
+- Offline readiness checklist + "Offline စမ်းမယ်" (cloud block ပြီး
+  local prompt စမ်း), web tools offline ပိတ်, TTS browser fallback,
+  TinyASR offline STT, PWA app-shell cache (API cache မလုပ်)။
+- Download resume (.part) + ပြီးရင် Activate prompt။

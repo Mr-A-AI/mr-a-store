@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Mr.A Agent v0.13.2 (agent-terminal)
+Mr.A Agent v0.14.0 (agent-terminal)
 User prompt > Mr.A Agent brain > Terminal > Output > Brain > User
 
 Run:  python agent.py
@@ -161,7 +161,7 @@ GOOGLE_TTS_URL = os.environ.get(
 BRAND = "Mr.A Agent"
 CONTEXT_FILES = {"SOUL.md": SOUL_PATH, "USER.md": USER_PATH,
                  "MEMORY.md": LONG_MEMORY_PATH, "memory.md": MEMORY_PATH}
-VERSION = "0.13.2"
+VERSION = "0.14.0"
 ERRORS_MAX = 200 * 1024
 MAX_STEPS = 12
 COMMAND_TIMEOUT = 60
@@ -417,7 +417,7 @@ def default_config():
             "tts_rate": 0,
             "skills_off": [], "proactive_time": "", "proactive_last": "",
             "max_calls_per_min": 20, "cache_enabled": True,
-            "cache_age": 3600, "auto_local_fallback": False,
+            "cache_age": 3600, "auto_local_fallback": True,
             "rate_wait_seconds": 90,
             "store_catalog_url": "https://raw.githubusercontent.com/"
             "Mr-A-AI/mr-a-store/main/catalog.json",
@@ -987,6 +987,9 @@ def tts_synthesize(text, cfg, voice=None):
                 return cached.read_bytes(), eng
         except Exception:
             pass
+    if is_offline():
+        raise TtsError("Offline ဖြစ်နေလို့ Edge/Google အသံ မရပါ။ "
+                       "Browser အသံကို သုံးပါမယ်။")
     errors = []
     for eng in order:
         try:
@@ -1803,6 +1806,10 @@ class _SafeRedirect(urllib.request.HTTPRedirectHandler):
 
 def web_fetch(url):
     """Fetch a public web page as plain text (cap 3000 chars)."""
+    if is_offline():
+        return ("⚠ Offline ဖြစ်နေလို့ web_fetch ပိတ်ထားပါတယ်။ "
+                "Internet ပြန်ရမှ သုံးပါ။ Local file/terminal "
+                "အလုပ်တွေ ဆက်လုပ်နိုင်ပါတယ်။")
     url = str(url or "").strip()
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
@@ -1834,6 +1841,9 @@ def web_fetch(url):
 # ---------------------------------------------------------------- v0.9 tools
 def web_search(query):
     """DuckDuckGo lite search (no key). Returns titles/urls/snippets."""
+    if is_offline():
+        return ("⚠ Offline ဖြစ်နေလို့ web_search ပိတ်ထားပါတယ်။ "
+                "Internet ပြန်ရမှ ရှာပါ။")
     query = str(query or "").strip()[:300]
     if not query:
         return "⚠ Search စကားလုံး မပါပါ။"
@@ -2844,6 +2854,144 @@ def _is_simple_prompt(query):
     return not any(w in low for w in _COMPLEX_WORDS)
 
 
+# ---------------------------------------------------------------- offline mode (v0.14.0)
+_CONN_CACHE = {"online": None, "at": 0, "source": ""}
+_SIMULATE_OFFLINE = [False]
+
+def _is_local_url(url):
+    host = (urllib.parse.urlparse(str(url or "")).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1", "0.0.0.0") or \
+        host.endswith(".local")
+
+def connectivity_status(force=False):
+    """Cached short probe. Airplane mode -> offline; never blocks long."""
+    now = time.time()
+    if _SIMULATE_OFFLINE[0] or os.environ.get("MR_A_OFFLINE") == "1":
+        return {"online": False, "offline": True, "simulated": True,
+                "checked_at": int(now), "source": "simulated"}
+    if not force and _CONN_CACHE["online"] is not None and \
+            now - _CONN_CACHE["at"] < 15:
+        return {"online": _CONN_CACHE["online"],
+                "offline": not _CONN_CACHE["online"],
+                "simulated": False,
+                "checked_at": int(_CONN_CACHE["at"]),
+                "source": _CONN_CACHE["source"]}
+    host = os.environ.get("MR_A_PROBE_HOST", "one.one.one.one")
+    online = False
+    try:
+        with socket.create_connection((host, 443), timeout=1.5):
+            online = True
+    except Exception:
+        online = False
+    _CONN_CACHE.update({"online": online, "at": now, "source": "probe"})
+    return {"online": online, "offline": not online, "simulated": False,
+            "checked_at": int(now), "source": "probe"}
+
+def is_offline():
+    return connectivity_status()["offline"]
+
+def local_brain_ready():
+    """(ready, model_row_or_None, Burmese reason)."""
+    try:
+        models = list_installed_models()
+    except Exception:
+        models = []
+    ready = [m for m in models if m.get("engine_ready")]
+    if ready:
+        ready.sort(key=lambda m: (not m.get("active"), m["name"].lower()))
+        return True, ready[0], ""
+    if models:
+        return False, models[0], ("Model ရှိပေမဲ့ engine မရှိသေးပါ "
+                                  f"({models[0]['engine']})။")
+    return False, None, "Local model မရှိသေးပါ။"
+
+def offline_setup_message(reason=""):
+    return ("📴 Offline ဖြစ်နေပါတယ် — Cloud brain ကို မခေါ်တော့ပါ။\n"
+            + (reason + "\n" if reason else "")
+            + "Offline အလုပ်လုပ်ဖို့ တစ်ခါတည်း ပြင်ဆင်ပါ:\n"
+            "1) Airplane mode ပိတ်ပြီး internet ဖွင့်ပါ (တစ်ခါတည်း)\n"
+            "2) Local Models > Store > Qwen2.5 1.5B GGUF (~1.12GB) "
+            "Download လုပ်ပါ\n"
+            "3) llama-cpp engine တပ်ပြီး model ကို Activate + Test လုပ်ပါ\n"
+            "ပြီးရင် internet မရှိလည်း Local brain နဲ့ အမြဲ "
+            "အလုပ်လုပ်ပါမယ်။ ရှိပြီးသား model ဆိုရင် Import ကနေ "
+            "ထည့်နိုင်ပါတယ်။")
+
+def offline_readiness(cfg=None):
+    cfg = cfg or load_config()
+    models = []
+    try:
+        models = list_installed_models()
+    except Exception:
+        pass
+    llama = bool(shutil.which("llama-server"))
+    litert = bool(shutil.which("litert-lm"))
+    engine_ok = llama or litert
+    ready, row, reason = local_brain_ready()
+    benchmarks = []
+    try:
+        benchmarks = load_stats().get("benchmarks") or []
+    except Exception:
+        pass
+    test_ok = any(b.get("ok") for b in benchmarks)
+    stt = tinyasr_status(cfg)
+    stt_ok = bool(stt["model_present"] and stt["installed"])
+    tts_cached = False
+    try:
+        tts_cached = any(TTS_CACHE_DIR.glob("*.mp3"))
+    except Exception:
+        pass
+    items = [
+        {"id": "engine", "title": "Engine (llama.cpp / LiteRT-LM)",
+         "ok": engine_ok,
+         "detail": ("llama.cpp ✓" if llama else "llama.cpp ✕") +
+                   " · " + ("LiteRT-LM ✓" if litert else "LiteRT-LM ✕")},
+        {"id": "model", "title": "Local model",
+         "ok": bool(models),
+         "detail": (row["name"] if row else
+                    "Qwen2.5 1.5B GGUF ကို Store က download လုပ်ပါ "
+                    "(internet တစ်ခါလို)")},
+        {"id": "activate", "title": "Model + engine အဆင်သင့်",
+         "ok": ready, "detail": reason or
+         (row["name"] + " ကို offline သုံးနိုင်ပြီ" if row else "")},
+        {"id": "test", "title": "Local အဖြေ စမ်းပြီး",
+         "ok": test_ok,
+         "detail": "Test အောင်ထားပါတယ်" if test_ok else
+                   "Activate ပြီး Test / Offline စမ်းမယ် နှိပ်ပါ"},
+        {"id": "tts", "title": "အသံထွက် (TTS)",
+         "ok": True,
+         "detail": "Cache အသံ ရှိတယ်" if tts_cached else
+                   "Offline ဆိုရင် browser အသံကို သုံးမယ် "
+                   "(မြန်မာအသံ မရှိနိုင်ပါ)"},
+        {"id": "stt", "title": "အသံထည့် (TinyASR)",
+         "ok": stt_ok,
+         "detail": stt["note"]},
+    ]
+    done = sum(1 for i in items if i["ok"])
+    return {"items": items, "done": done, "total": len(items),
+            "percent": round(done * 100 / len(items)),
+            "ready": ready, "model": row["name"] if row else "",
+            "connectivity": connectivity_status()}
+
+def offline_test():
+    """Simulate offline: block cloud, run one local prompt."""
+    ready, row, reason = local_brain_ready()
+    if not ready:
+        return {"ok": False, "error": offline_setup_message(reason),
+                "readiness": offline_readiness()}
+    _SIMULATE_OFFLINE[0] = True
+    try:
+        result = benchmark_local_model(row["path"])
+    finally:
+        _SIMULATE_OFFLINE[0] = False
+    if result.get("error"):
+        return {"ok": False, "error": result["error"],
+                "readiness": offline_readiness()}
+    result["offline_simulated"] = True
+    result["readiness"] = offline_readiness()
+    return result
+
+
 def _brain_chain(cfg, force="", query=""):
     primary = None
     if (cfg.get("model") or "").strip():
@@ -2916,7 +3064,7 @@ def _try_local_brain(cfg, messages, stop, on_delta=None):
 
 
 def call_brain(cfg, messages, stop_event=None, force="", query="",
-               on_delta=None):
+               on_delta=None, journal_id=""):
     if pin_state()["locked"]:
         raise BrainError("PIN နဲ့ lock လုပ်ထားပါတယ်။ အရင် PIN ဖွင့်ပါ။")
     stop = stop_event or STOP_EVENT
@@ -2929,11 +3077,26 @@ def call_brain(cfg, messages, stop_event=None, force="", query="",
             return content
         raise BrainError(err or "Local model မရပါ။")
     if not brains:
-        if cfg.get("auto_local_fallback"):
+        content, err = _try_local_brain(cfg, messages, stop, on_delta)
+        if content is not None:
+            return content
+        raise BrainError("Brain မသတ်မှတ်ရသေးပါ။ Settings မှာ model ထည့်ပါ။")
+    # True offline: never call cloud (no retry loop). Localhost brains
+    # (Ollama/LM Studio) still work offline.
+    if is_offline() and not all(_is_local_url(b[1]) for b in brains):
+        ready, row, reason = local_brain_ready()
+        if ready:
             content, err = _try_local_brain(cfg, messages, stop, on_delta)
             if content is not None:
+                if journal_id:
+                    journal_event(journal_id, {
+                        "type": "offline_local_fallback",
+                        "model": row["name"] if row else "",
+                        "note": "Offline: Local brain နဲ့ ဆက်လုပ်တယ်၊ "
+                                "ပြီးထားတဲ့ အဆင့်တွေ ထပ်မ run ပါ။"})
                 return content
-        raise BrainError("Brain မသတ်မှတ်ရသေးပါ။ Settings မှာ model ထည့်ပါ။")
+            raise BrainError(offline_setup_message(err), kind="offline")
+        raise BrainError(offline_setup_message(reason), kind="offline")
     for _label, url, model, _keys in brains:
         cached = cache_get(cfg, url, model, messages)
         if cached is not None:
@@ -2995,12 +3158,21 @@ def call_brain(cfg, messages, stop_event=None, force="", query="",
             return content
         except BrainError as e:
             last_err = e
-    if last_err is not None and cfg.get("auto_local_fallback") and \
+    if last_err is not None and \
             last_err.kind in ("rate", "too_large", "quota", "network",
                               "server") and not stop.is_set():
-        content, _err = _try_local_brain(cfg, messages, stop, on_delta)
-        if content is not None:
-            return content
+        ready, row, _reason = local_brain_ready()
+        if ready:
+            content, _err = _try_local_brain(cfg, messages, stop, on_delta)
+            if content is not None:
+                if journal_id:
+                    journal_event(journal_id, {
+                        "type": "offline_local_fallback",
+                        "model": row["name"] if row else "",
+                        "note": "Cloud မရလို့ Local brain နဲ့ "
+                                "ဆက်လုပ်တယ်၊ ပြီးထားတဲ့ အဆင့်တွေ "
+                                "ထပ်မ run ပါ။"})
+                return content
     if last_err is not None:
         if last_err.kind == "quota":
             raise last_err
@@ -3396,7 +3568,7 @@ def run_loop(cfg, ctx, step):
         try:
             reply = parse_brain_reply(call_brain(
                 cfg, messages, stop_event=stop,
-                force=ctx.get("force", ""), query=query,
+                force=ctx.get("force", ""), query=query, journal_id=jid,
                 on_delta=(lambda text: emit({"type": "delta", "text": text}))
                 if emit else None))
         except BrainError as be:
@@ -4554,7 +4726,9 @@ def local_models_info():
                 "platform": PLATFORM, "engines": engine_status(cfg),
                 "scan_dirs": [str(d) for d in scan_model_dirs(cfg)],
                 "suggested_dirs": [str(d) for d in suggested_model_dirs()],
-                "model_scan_dirs": cfg.get("model_scan_dirs") or []}
+                "model_scan_dirs": cfg.get("model_scan_dirs") or [],
+                "connectivity": connectivity_status(),
+                "offline_readiness": offline_readiness(cfg)}
 
 
 def public_download(t):
@@ -4640,6 +4814,7 @@ def start_model_download(url, filename, sha256="", size=0, pkg_id=""):
     tid = hashlib.sha1((url + filename).encode()).hexdigest()[:12]
     task = {"id": tid, "package_id": pkg_id, "url": url,
             "filename": filename, "state": "downloading", "done": 0,
+            "activate_prompt": False, "resumed": False,
             "total": int(size or 0), "speed": 0, "error": "",
             "sha256": sha256 or "", "_cancel": threading.Event()}
     DOWNLOAD_TASKS[tid] = task
@@ -4655,12 +4830,14 @@ def _download_task_thread(task):
     part = dest.with_name(dest.name + ".part")
     started, start_done = time.time(), 0
     try:
-        for _attempt in range(3):
+        for _attempt in range(12):
             have = part.stat().st_size if part.is_file() else 0
             start_done = have
             headers = {"User-Agent": "MrAAgent/" + VERSION}
             if have:
                 headers["Range"] = f"bytes={have}-"
+                task["resumed"] = True
+                task["state"] = "downloading"
             req = urllib.request.Request(task["url"], headers=headers)
             try:
                 resp = urllib.request.urlopen(req, timeout=60)
@@ -4695,6 +4872,8 @@ def _download_task_thread(task):
                         DOWNLOAD.update({"done": task["done"],
                                          "total": task["total"]})
             break
+        # (network errors during read propagate to outer handler,
+        #  .part is kept so the next Download tap resumes)
         if task.get("sha256"):
             h = hashlib.sha256()
             with open(part, "rb") as f:
@@ -4730,7 +4909,9 @@ def _download_task_thread(task):
                 return
         part.replace(dest)
         task.update({"state": "done", "done": dest.stat().st_size,
-                     "total": dest.stat().st_size})
+                     "total": dest.stat().st_size,
+                     "activate_prompt": bool(model_format(dest.name)),
+                     "path": str(dest)})
         DOWNLOAD.update({"state": "done", "filename": dest.name,
                          "done": task["done"], "total": task["total"]})
         log_activity("model_download", dest.name)
@@ -5550,6 +5731,8 @@ footer{z-index:29}
 #headMenu{z-index:35;top:calc(56px + env(safe-area-inset-top));
 max-width:calc(100vw - 24px)}
 #plusMenu{z-index:35;max-width:calc(100vw - 32px)}
+.conn-pill{font-size:12px;padding:2px 9px;border-radius:999px;border:1px solid var(--border);color:var(--muted)}
+.conn-pill.off{color:#f5b942;border-color:#f5b942}
 #connBanner{z-index:45;top:calc(58px + env(safe-area-inset-top));
 max-width:92vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #termPanel{z-index:46;left:8px;right:8px;max-width:760px;margin:0 auto;
@@ -6262,7 +6445,7 @@ padding:8px;margin:7px 0;font-size:12.5px}
     <select id="stt_lang"><option value="my-MM">မြန်မာ</option><option value="en-US">English</option></select>
   </div>
   <div class="group" id="modelManager"><h3>Local Model Manager</h3>
-    <div id="engineCard"></div>
+    <div id="offlineCard"></div><div id="engineCard"></div>
     <div id="engineGuide"></div>
     <p class="muted">GGUF (llama.cpp, ရွေးစရာများ၊ CPU သေချာ) နဲ့ LiteRT-LM .litertlm (Gemma Android GPU မှာ ပိုမြန်နိုင်၊ catalog နည်း) နှစ်မျိုးလုံး ရတယ်။</p>
     <div class="mmtabs">
@@ -6437,7 +6620,7 @@ padding:8px;margin:7px 0;font-size:12.5px}
 <div class="envstrip">
   <button class="toolbtn" data-popbtn onclick="openSessionPop(this)" title="Session" aria-label="Session ရွေးမယ်">💬 <span>Chat</span></button>
   <button class="toolbtn" id="envBtn" data-popbtn onclick="togglePop('envPop',this);loadCfg11()" title="Environment" aria-label="Environment">⌂ <span id="envBtnLabel">Local</span><span class="chev">▾</span></button>
-  <span id="envStatus"></span>
+  <span id="envStatus"></span><span id="connPill" class="conn-pill">● Online</span>
   <span id="usageChip" style="display:none"></span>
 </div>
 </footer>
@@ -7111,7 +7294,7 @@ async function loadLocal(){try{
  const d=await(await fetch('/api/local-models')).json();mmData=d;
  const box=document.getElementById('localModels');if(!box)return;
  box.innerHTML='';
- renderEngineCard(d);
+ renderEngineCard(d);renderOfflineCard(d);
  const eng=document.createElement('p');eng.className='muted';
  eng.textContent='GGUF engine (llama.cpp): '+(d.llama_server?'✓ ရှိတယ်':'✕ မရှိသေး — Setup/Health မှာ တပ်နည်း ကြည့်ပါ')
   +' · LiteRT-LM: '+(d.litert_lm?'✓ ရှိတယ်':'✕ မရှိသေး — pip install litert-lm')
@@ -7152,13 +7335,19 @@ async function loadLocal(){try{
    toast(r.error?'⚠ '+r.error:r.message);loadLocal()};
   acts.append(run,test,del);row.append(t,acts);box.appendChild(row)});
  (d.downloads||[]).forEach(t=>{
-  if(t.state!=='downloading'&&t.state!=='error')return;
+  if(t.state!=='downloading'&&t.state!=='error'&&!(t.state==='done'&&t.activate_prompt))return;
   const row=document.createElement('div');row.className='mmrow';
   const pct=t.total?Math.min(100,Math.round(t.done/t.total*100)):0;
   row.innerHTML='<span class="mmtx"><b>'+esc(t.filename)+'</b><small>'
-   +(t.state==='error'?esc(t.error):fmtSize(t.done)+' / '+fmtSize(t.total)
+   +(t.state==='error'?esc(t.error):t.state==='done'?'Download ပြီးပြီ ✓ Activate လုပ်မလား?':fmtSize(t.done)+' / '+fmtSize(t.total)
      +' · '+pct+'% · '+fmtSize(t.speed||0)+'/s')+'</small>'
    +'<span class="mmbar"><i style="width:'+pct+'%"></i></span></span>';
+  if(t.state==='done'&&t.activate_prompt){const c=document.createElement('button');
+   c.textContent='Activate';c.onclick=async()=>{
+    const r=await post('/api/local-models/run',{path:t.path});
+    if(r.error)showEngineGuide(r.error,'gguf');
+    else{setModelForce('local');toast('Local model active ✓')}loadLocal()};
+   row.appendChild(c)}
   if(t.state==='downloading'){const c=document.createElement('button');
    c.textContent='Cancel';c.onclick=async()=>{
     await post('/api/local-models/download/cancel',{id:t.id});loadLocal()};
@@ -7240,6 +7429,19 @@ async function installEngine(eng,cmd){if(!confirm(cmd+'\n\nrun မလား?'))r
   {engine:eng,confirm:true});
  add('agent',(d.ok?'✓ ':'⚠ ')+(d.message||'')
   +(d.output?'\n'+d.output.slice(-600):''));
+ loadLocal()}
+function renderOfflineCard(d){const box=document.getElementById('offlineCard');
+ if(!box)return;const r=d.offline_readiness;if(!r){box.innerHTML='';return}
+ box.innerHTML='<div class="mmrow" style="border:1px solid var(--border);border-radius:10px;padding:10px">'
+  +'<span class="mmtx"><b>📴 Offline readiness '+r.percent+'%</b> '
+  +'<span class="mmbadge'+(r.ready?' on':'')+'">'+(r.ready?'အဆင်သင့် ✓':'မပြည့်သေး')+'</span>'
+  +'<small>'+r.items.map(i=>(i.ok?'✅ ':'⚠ ')+esc(i.title)).join(' · ')+'</small>'
+  +'<small>Internet ရှိတုန်း Qwen2.5 1.5B GGUF (~1.12GB) တစ်ခါ download လုပ်ပြီး Activate/Test လုပ်ပါ။ ပြီးရင် offline အမြဲ ရပါမယ်။</small></span>'
+  +'<button onclick="offlineTest(this)">Offline စမ်းမယ်</button></div>'}
+async function offlineTest(btn){btn.disabled=true;btn.textContent='စမ်းနေ...';
+ const r=await post('/api/offline/test',{});
+ add('agent',r.ok?'📴 Offline test အောင်ပြီ ✓\n'+r.model+' · '+r.tok_per_sec+' tok/s\n'+r.answer
+  :'⚠ '+(r.error||'Offline test မအောင်ပါ'));
  loadLocal()}
 function renderEngineCard(d){const box=document.getElementById('engineCard');
  if(!box)return;box.innerHTML='';
@@ -7534,6 +7736,28 @@ function stopPillTimer(text,cls){clearInterval(_taskTimer);
   setTimeout(()=>{if(!_taskTimer)hidePill()},6000);_taskTimer=null}
  else hidePill()}
 
+/* connectivity: browser events + server probe */
+async function refreshConnectivity(){
+ const browserOff=!navigator.onLine;
+ try{const d=await(await fetch('/api/connectivity')).json();
+  applyConnectivity(browserOff?{online:false,offline:true}:d);
+ }catch(e){applyConnectivity({online:false,offline:true})}}
+function applyConnectivity(d){connState=d||{online:true};
+ const off=!!connState.offline;
+ const pill=document.getElementById('connPill');
+ if(pill){pill.textContent=off?'📴 Offline · Local':'● Online';
+  pill.classList.toggle('off',off)}
+ const b=document.getElementById('connBanner');
+ if(b){b.classList.toggle('on',off);
+  b.textContent=off?'📴 Offline — Local brain နဲ့ အလုပ်လုပ်မယ် (cloud မခေါ်ပါ)'
+   :'⚠ ချိတ်ဆက်မှု ပြတ်နေတယ် — ပြန်ချိတ်နေပါတယ်...'}
+ if(off)setAgentState('offline');
+ const chip=document.getElementById('usageChip');
+ if(chip&&off)chip.textContent='· token 0 (offline local)';
+ if(typeof applyModelUI==='function')applyModelUI()}
+window.addEventListener('online',()=>{refreshConnectivity();toast('Online ပြန်ရပြီ ✓')});
+window.addEventListener('offline',()=>applyConnectivity({online:false,offline:true}));
+setInterval(refreshConnectivity,20000);refreshConnectivity();
 /* heartbeat */
 let _online=true;
 setInterval(async()=>{
@@ -8087,7 +8311,9 @@ async function setVerbosity(v){toolVerbosity=v;applyModeUI();
  await saveCfg11({tool_verbosity:v});
  toast('Tool verbosity: '+VERB_LABEL[v]);
  if(_timeline)_timeline.style.display=v==='minimal'?'none':'block'}
+let connState={online:true,offline:false};
 function modelLabel(){
+ if(connState.offline)return 'Local • Offline';
  if(forceBrain==='primary')return (cfgCache&&cfgCache.model)||'Primary';
  if(forceBrain==='light')return (cfgCache&&cfgCache.light_model)||'Light';
  if(forceBrain==='fallback')
@@ -8476,6 +8702,11 @@ async function dismissSetup(){
  await post('/api/setup/dismiss',{dismissed:true});
  closePops();await fetchSetup();toast('Setup card ဝှက်ထားပြီ — ⋯ menu က ပြန်ဖွင့်နိုင်တယ်')}
 async function setupAction(action){
+ if(action==='offline_models'){openModelManager('store');return}
+ if(action==='offline_test'){toast('Offline စမ်းနေပါတယ်...');
+  const r=await post('/api/offline/test',{});
+  add('agent',r.ok?'📴 Offline test အောင်ပြီ ✓ '+r.model+' · '+r.tok_per_sec+' tok/s\n'+r.answer:'⚠ '+(r.error||''));
+  await fetchSetup();renderSetupPop();return}
  if(action==='voice_test'){closePops();showSettings();
   setTimeout(()=>{showSetCat('voice');
    const b=document.querySelector('#settings .group[data-cat="voice"] button');
@@ -8687,6 +8918,15 @@ def setup_status(cfg=None):
         "" if (git and llama) else "tools_install",
         "" if (git and llama) else "git + llama.cpp တပ်မယ်",
         "" if (git and llama) else SETUP_COMMANDS["tools_install"][0])
+    off = offline_readiness(cfg)
+    add("offline", "📴 Offline အဆင်သင့်", off["ready"],
+        f"Offline readiness {off['percent']}% · " +
+        ("Local brain သုံးနိုင်ပြီ: " + off["model"] if off["ready"]
+         else "Qwen2.5 1.5B GGUF (~1.12GB) ကို internet ရှိတုန်း "
+              "တစ်ခါ download လုပ်ပြီး Activate/Test လုပ်ပါ။ "
+              "ပြီးရင် offline အမြဲ ရပါမယ်။"),
+        "offline_test" if off["ready"] else "offline_models",
+        "Offline စမ်းမယ်" if off["ready"] else "Local Models ဖွင့်မယ်")
     backup_ok = bool(cfg.get("backup_done")) or \
         (WORKSPACE / "agent-backup.zip").is_file()
     add("backup", "⬇ Backup", backup_ok,
@@ -8855,7 +9095,10 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_bytes((
                     "const C='mra-agent-v" + VERSION + "';"
-                    "self.addEventListener('install',e=>{self.skipWaiting()});"
+                    "const SHELL=['/','/manifest.json','/icon.svg'];"
+                    "self.addEventListener('install',e=>{e.waitUntil("
+                    "caches.open(C).then(c=>c.addAll(SHELL))"
+                    ".then(()=>self.skipWaiting()))});"
                     "self.addEventListener('activate',e=>{e.waitUntil("
                     "caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C)"
                     ".map(k=>caches.delete(k)))))});"
@@ -8863,8 +9106,11 @@ class Handler(BaseHTTPRequestHandler):
                     "const u=new URL(e.request.url);"
                     "if(u.pathname.startsWith('/api/'))return;"
                     "e.respondWith(fetch(e.request).then(r=>{"
-                    "const c=r.clone();caches.open(C).then(x=>x.put('/',c));"
-                    "return r}).catch(()=>caches.match('/')))});"
+                    "if(u.pathname==='/'||SHELL.includes(u.pathname)){"
+                    "const c=r.clone();caches.open(C)"
+                    ".then(x=>x.put(u.pathname,c))}return r})"
+                    ".catch(()=>caches.match(u.pathname)"
+                    ".then(m=>m||caches.match('/'))))});"
                 ).encode("utf-8"), "application/javascript")
             return
         if path == "/api/pin/status":
@@ -9015,6 +9261,10 @@ class Handler(BaseHTTPRequestHandler):
                                 "exists": memory_exists()})
             elif path == "/api/local-models":
                 self.send_json(local_models_info())
+            elif path == "/api/connectivity":
+                self.send_json({**connectivity_status(
+                    force=(qs.get("force") or [""])[0] == "1"),
+                    "readiness": offline_readiness()})
             elif path == "/api/store/catalog":
                 catalog, err, cached = fetch_store_catalog()
                 cfg = load_config()
@@ -9162,6 +9412,9 @@ class Handler(BaseHTTPRequestHandler):
                                 "model_scan_dirs": cfg.get("model_scan_dirs") or [],
                                 "engines": engine_status(cfg),
                                 "platform": PLATFORM,
+                                "connectivity": connectivity_status(),
+                                "offline_readiness":
+                                    offline_readiness(cfg),
                                 "proactive_time": cfg.get("proactive_time", "")})
             else:
                 self.send_json({"error": "not found"}, 404)
@@ -9744,6 +9997,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/memory":
                 save_memory_text(str(data.get("text", "")))
                 self.send_json({"ok": True})
+            elif path == "/api/offline/test":
+                self.send_json(offline_test())
             elif path == "/api/local-models/download":
                 url = str(data.get("url", "")).strip()
                 filename = str(data.get("filename", "")).strip()
