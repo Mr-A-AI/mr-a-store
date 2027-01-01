@@ -1,0 +1,35 @@
+{
+  "added": "2027-01-02",
+  "category": "local-model",
+  "description": "Coding-focused local brain for Termux scripts and code help; weaker general Burmese chat than Qwen2.5 Instruct.",
+  "description_mm": "Coding အတွက် သီးသန့်ကောင်းတဲ့ model။ Termux script/code အကူအညီအတွက်၊ မြန်မာစကားပြောတော့ Qwen Instruct ထက် အားနည်းနိုင်တယ်။",
+  "download_url": "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+  "entry": "models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+  "filename": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+  "format": "gguf",
+  "id": "qwen2.5-coder-1.5b-gguf",
+  "install": {
+    "download": "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+    "note": "Model file ~1.12GB ဖြစ်လို့ git repo (100MB limit) ထဲ မတင်ပါ။ မူရင်း Hugging Face ကနေ တိုက်ရိုက် download လုပ်ပြီး ~/agent-terminal/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf အဖြစ် သိမ်းပါ။ ပြီးရင် Mr.A Agent Settings > Local model မှာ ရွေးပါ (llama-cpp လိုတယ်)။",
+    "type": "external-download"
+  },
+  "license": "Apache-2.0",
+  "license_note": "Qwen2.5-Coder 1.5B သည် Apache-2.0 ဖြစ်သည်။",
+  "name": "Qwen2.5-Coder 1.5B Instruct (GGUF Q4_K_M)",
+  "platforms": [
+    "android-termux",
+    "linux",
+    "desktop"
+  ],
+  "quant": "Q4_K_M",
+  "ram_note_mm": "RAM ~2GB လိုတယ်။ Coding အလုပ်များရင် ရွေးပါ။",
+  "recommended": "coding",
+  "size_bytes": 1117320768,
+  "size_label": "~1.12GB",
+  "source": {
+    "models": "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF"
+  },
+  "source_url": "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+  "usage": "Mr.A Agent Settings > Local model (.gguf) — llama-server နဲ့ run မယ်။ Manual: llama-server -m ~/agent-terminal/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf --host 127.0.0.1 --port 8080",
+  "version": "1.5b-instruct-q4_k_m"
+}

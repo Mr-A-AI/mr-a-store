@@ -1,0 +1,24 @@
+{
+  "added": "2027-01-02",
+  "category": "coding-tools",
+  "description": "Essential Termux packages for coding and device work.",
+  "description_mm": "Coding အတွက် git၊ python၊ Termux:API၊ android-tools (adb)။",
+  "entry": "git / python / adb",
+  "id": "termux-tools",
+  "install": {
+    "command": "pkg update -y && pkg install git python termux-api android-tools -y",
+    "note": "Termux:API app လည်း တပ်ထားမှ battery/clipboard/notification အလုပ်လုပ်မယ်။",
+    "type": "termux-pkg"
+  },
+  "license": "Various open source (per package)",
+  "name": "Termux coding tools",
+  "platforms": [
+    "termux-android"
+  ],
+  "source": {
+    "termux": "https://termux.dev/"
+  },
+  "source_url": "https://termux.dev/",
+  "usage": "git --version; python --version; adb version",
+  "version": "termux-packages"
+}

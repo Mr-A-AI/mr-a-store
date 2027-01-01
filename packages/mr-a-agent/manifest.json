@@ -1,0 +1,33 @@
+{
+  "added": "2027-01-02",
+  "category": "agent",
+  "description": "Terminal-first agent with swappable brain, Burmese voice, task resume and approvals.",
+  "description_mm": "Terminal-first agent: User prompt > Brain > Terminal > Output > Brain > User။ Brain လဲလို့ရတယ်၊ မြန်မာအသံ TTS/STT၊ task resume၊ approval စနစ် ပါတယ်။",
+  "download_url": "https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/packages/mr-a-agent/src/agent.py",
+  "entry": "agent.py",
+  "id": "mr-a-agent",
+  "install": {
+    "command": "mkdir -p ~/agent-terminal && cd ~/agent-terminal && curl -L -o agent.py https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/packages/mr-a-agent/src/agent.py && python agent.py",
+    "download": "https://raw.githubusercontent.com/Mr-A-AI/mr-a-store/main/packages/mr-a-agent/src/agent.py",
+    "note": "Browser: http://127.0.0.1:8765 ။ Config/key တွေ device ပေါ်မှာပဲ သိမ်းတယ်၊ repo ထဲ မပါဘူး။",
+    "sha256": "d3ac86d383370553bcb06ed27ed092fba076b70a2dd4fcf8626146e12bca243c",
+    "type": "external-download"
+  },
+  "license": "Proprietary (Mr.A project)",
+  "name": "Mr.A Agent",
+  "platforms": [
+    "termux-android",
+    "linux",
+    "windows",
+    "macos"
+  ],
+  "sha256": "d3ac86d383370553bcb06ed27ed092fba076b70a2dd4fcf8626146e12bca243c",
+  "size_bytes": 448148,
+  "source": {
+    "path": "packages/mr-a-agent/src",
+    "repo": "https://github.com/Mr-A-AI/mr-a-store"
+  },
+  "source_url": "https://github.com/Mr-A-AI/mr-a-store/tree/main/packages/mr-a-agent/src",
+  "usage": "python agent.py",
+  "version": "0.11.1"
+}

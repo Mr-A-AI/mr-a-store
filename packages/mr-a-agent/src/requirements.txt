@@ -1,0 +1,4 @@
+# Mr.A Agent uses only the Python standard library.
+# No pip packages are required. Python 3.9+ is enough.
+# Optional Termux packages (install yourself, only if you use them):
+#   pkg install python termux-api llama-cpp

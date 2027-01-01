@@ -1,0 +1,28 @@
+{
+  "added": "2027-01-02",
+  "category": "text-to-speech",
+  "description": "Microsoft Edge TTS client; Burmese voices my-MM-NilarNeural and my-MM-ThihaNeural. Internet required.",
+  "description_mm": "မြန်မာအသံ Nilar (မ) / Thiha (ကျား)၊ internet လိုတယ်။",
+  "entry": "edge-tts",
+  "id": "edge-tts",
+  "install": {
+    "command": "pip install edge-tts",
+    "note": "Voices: my-MM-NilarNeural, my-MM-ThihaNeural",
+    "type": "pip"
+  },
+  "license": "GPL-3.0 (edge-tts package)",
+  "name": "Edge TTS (Burmese voices)",
+  "platforms": [
+    "termux-android",
+    "linux",
+    "windows",
+    "macos"
+  ],
+  "source": {
+    "code": "https://github.com/rany2/edge-tts",
+    "pypi": "https://pypi.org/project/edge-tts/"
+  },
+  "source_url": "https://github.com/rany2/edge-tts",
+  "usage": "edge-tts --voice my-MM-NilarNeural --text 'မင်္ဂလာပါ' --write-media out.mp3",
+  "version": "latest"
+}

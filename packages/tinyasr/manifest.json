@@ -1,0 +1,31 @@
+{
+  "added": "2027-01-02",
+  "category": "speech-to-text",
+  "description": "Offline Burmese speech-to-text pack; TinyASR CLI binary also required.",
+  "description_mm": "Offline မြန်မာအသံစာပြောင်း model pack ~34MB၊ RAM ~100MB။ CLI binary လည်း လိုတယ်။",
+  "download_url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/my.tzf.gz",
+  "entry": "models/tinyasr/my.tzf.gz",
+  "id": "tinyasr",
+  "install": {
+    "download": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/my.tzf.gz",
+    "note": "Binary ကို repo ထဲ ပြန်မတင်ပါ၊ မူရင်း URL ကနေ တိုက်ရိုက် download လုပ်ပါ။ models/tinyasr/my.tzf.gz အဖြစ် သိမ်းပြီး TinyASR CLI command template သတ်မှတ်ပါ။",
+    "type": "external-download"
+  },
+  "license": "Apache-2.0",
+  "license_note": "GPL-3.0 ကနေ Apache 2.0 ကို 2026-12-29 ပြောင်းခဲ့သည်။",
+  "name": "TinyASR (Telegram) — Burmese",
+  "platforms": [
+    "android",
+    "linux",
+    "desktop",
+    "web-wasm"
+  ],
+  "size_bytes": 35651584,
+  "source": {
+    "code": "https://github.com/dkaraush/tinyasr",
+    "models": "https://huggingface.co/TelegramMessenger/TinyASR"
+  },
+  "source_url": "https://huggingface.co/TelegramMessenger/TinyASR",
+  "usage": "Mr.A Agent Settings > အသံ > TinyASR",
+  "version": "my-pack"
+}

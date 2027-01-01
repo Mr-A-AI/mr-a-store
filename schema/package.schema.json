@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "added": {
+      "type": "string"
+    },
+    "added_by": {
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "description_mm": {
+      "type": "string"
+    },
+    "download_url": {
+      "type": "string"
+    },
+    "entry": {
+      "type": "string"
+    },
+    "filename": {
+      "type": "string"
+    },
+    "format": {
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "type": "string"
+    },
+    "install": {
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "download": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "external-download",
+            "github-release",
+            "pip",
+            "termux-pkg",
+            "zip"
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "license": {
+      "type": "string"
+    },
+    "license_note": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "platforms": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "quant": {
+      "type": "string"
+    },
+    "ram_note_mm": {
+      "type": "string"
+    },
+    "recommended": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "size_bytes": {
+      "type": "integer"
+    },
+    "size_label": {
+      "type": "string"
+    },
+    "source": {
+      "type": "object"
+    },
+    "source_url": {
+      "type": "string"
+    },
+    "usage": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "category",
+    "license",
+    "source",
+    "description",
+    "install"
+  ],
+  "title": "Mr.A Store package manifest",
+  "type": "object"
+}

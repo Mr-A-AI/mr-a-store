@@ -1,0 +1,8 @@
+*.gguf
+*.tzf.gz
+*.mp3
+config.json
+history.json
+.env
+*key*
+__pycache__/

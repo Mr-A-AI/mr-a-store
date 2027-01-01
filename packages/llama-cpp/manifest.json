@@ -1,0 +1,25 @@
+{
+  "added": "2027-01-02",
+  "category": "local-model-runtime",
+  "description": "Run local GGUF models via llama-server. Download models separately after licence check; no model binary in this repo.",
+  "description_mm": "Local .gguf model run ဖို့ llama-server။ Model file ကို licence စစ်ပြီး သီးခြား download လုပ်ပါ။",
+  "entry": "llama-server",
+  "id": "llama-cpp",
+  "install": {
+    "command": "pkg install llama-cpp -y",
+    "note": "GGUF model: Mr.A Agent Settings > Local model မှာ URL/import လုပ်ပါ။ သေးတဲ့ quantized model က စပါ (phone RAM အရ)။",
+    "type": "termux-pkg"
+  },
+  "license": "MIT",
+  "name": "llama.cpp (local GGUF brain)",
+  "platforms": [
+    "termux-android",
+    "linux"
+  ],
+  "source": {
+    "code": "https://github.com/ggml-org/llama.cpp"
+  },
+  "source_url": "https://github.com/ggml-org/llama.cpp",
+  "usage": "llama-server -m model.gguf --host 127.0.0.1 --port 8080",
+  "version": "termux-package"
+}

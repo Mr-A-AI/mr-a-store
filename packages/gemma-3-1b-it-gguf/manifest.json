@@ -1,0 +1,35 @@
+{
+  "added": "2027-01-02",
+  "category": "local-model",
+  "description": "Lightest/fastest local brain for Infinix Termux; good for simple chat and offline fallback.",
+  "description_mm": "အပေါ့ဆုံး၊ အမြန်ဆုံး local brain။ Infinix မှာ စမ်းဖို့ အရင်ဆုံး သင့်တော်တယ်။",
+  "download_url": "https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf",
+  "entry": "models/google_gemma-3-1b-it-Q4_K_M.gguf",
+  "filename": "google_gemma-3-1b-it-Q4_K_M.gguf",
+  "format": "gguf",
+  "id": "gemma-3-1b-it-gguf",
+  "install": {
+    "download": "https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf",
+    "note": "Model file ~0.81GB ဖြစ်လို့ git repo (100MB limit) ထဲ မတင်ပါ။ မူရင်း Hugging Face ကနေ တိုက်ရိုက် download လုပ်ပြီး ~/agent-terminal/models/google_gemma-3-1b-it-Q4_K_M.gguf အဖြစ် သိမ်းပါ။ ပြီးရင် Mr.A Agent Settings > Local model မှာ ရွေးပါ (llama-cpp လိုတယ်)။",
+    "type": "external-download"
+  },
+  "license": "Gemma Terms of Use",
+  "license_note": "Google Gemma licence စည်းကမ်းကို လိုက်နာရမယ်၊ Apache-2.0 မဟုတ်ပါ။",
+  "name": "Gemma 3 1B IT (GGUF Q4_K_M)",
+  "platforms": [
+    "android-termux",
+    "linux",
+    "desktop"
+  ],
+  "quant": "Q4_K_M",
+  "ram_note_mm": "RAM ~1.7GB လိုတယ်။ ဖုန်းမှာ အပေါ့ဆုံး ရွေးချယ်မှု။",
+  "recommended": "light",
+  "size_bytes": 806000000,
+  "size_label": "~0.81GB",
+  "source": {
+    "models": "https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF"
+  },
+  "source_url": "https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF",
+  "usage": "Mr.A Agent Settings > Local model (.gguf) — llama-server နဲ့ run မယ်။ Manual: llama-server -m ~/agent-terminal/models/google_gemma-3-1b-it-Q4_K_M.gguf --host 127.0.0.1 --port 8080",
+  "version": "1b-it-q4_k_m"
+}
